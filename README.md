@@ -1,5 +1,8 @@
 # vram-stream
 
+[![npm version](https://img.shields.io/npm/v/vram-stream.svg)](https://www.npmjs.com/package/vram-stream)
+[![PyPI](https://img.shields.io/pypi/v/vram-stream.svg)](https://pypi.org/project/vram-stream/)
+
 Open a CUDA workspace with a device-memory region and a system-RAM region.
 Both regions are addressable by the same CUDA kernel. The system-RAM region
 is pinned and mapped into the GPU's address space so kernel loads and stores
