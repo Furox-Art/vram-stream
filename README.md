@@ -58,6 +58,15 @@ through `ram_host_pointer`. Synchronize the CUDA stream before touching that
 RAM on the CPU. Both regions are released on exit and the calling thread's
 previous CUDA context is restored.
 
+Call `verify_cuda_workspace` to run the checks behind the `memory` command:
+
+```python
+from vram_stream import verify_cuda_workspace
+
+report = verify_cuda_workspace(vram_bytes=16 * 2**20, ram_bytes=16 * 2**20)
+print(report["verified"])
+```
+
 Mapped RAM traffic crosses PCIe or NVLink, with the bandwidth and latency
 of that connection. The driver and operating system limit how much RAM can
 be pinned. [NVIDIA's mapped memory documentation](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/understanding-memory.html#mapped-memory)
