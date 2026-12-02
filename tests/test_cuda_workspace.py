@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from vram_stream import cli, cuda_workspace
+from vram_stream import cli, cuda_workspace, verify_cuda_workspace
 
 
 def _set_pointer(output, pointer_type, value):
@@ -163,6 +163,13 @@ def test_memory_command_verifies_writes_to_both_regions(driver, capsys):
     }
     assert driver.calls.count("cuLaunchKernel") == 1
     assert driver.calls.count("cuMemcpyDtoH_v2") == 2
+
+
+def test_public_verify_entry_point_matches_cli(driver):
+    report = verify_cuda_workspace(vram_bytes=64, ram_bytes=64, device=0)
+    assert report["verified"] is True
+    assert report["words_verified_per_region"] == 2
+    assert report["device"] == "cuda:0"
 
 
 def test_probe_rejects_unchanged_words(driver):

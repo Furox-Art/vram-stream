@@ -6,6 +6,7 @@ from .cuda_workspace import (
     CudaWorkspace,
     CudaWorkspaceError,
     open_cuda_workspace,
+    verify_cuda_workspace,
 )
 from .dataloader import prefetch_dataloader
 from .engine import DeviceUnavailableError, MatmulResult, matmul
@@ -38,5 +39,6 @@ __all__ = [
     "open_torch_batches",
     "plan_matmul",
     "prefetch_dataloader",
+    "verify_cuda_workspace",
     "zero3_cpu_offload_config",
 ]
