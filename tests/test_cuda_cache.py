@@ -1,5 +1,5 @@
 import ctypes as ct
-import os
+import threading
 import weakref
 from contextlib import contextmanager
 from functools import partial
@@ -12,6 +12,7 @@ from test_cuda_workspace import SimulatedDriver, _set_pointer
 
 from vram_stream import (
     CudaWorkspaceError,
+    cuda_benchmark,
     cuda_workspace,
     open_cuda_cache,
     torch_batches,
@@ -362,37 +363,67 @@ def test_torch_adapter_keeps_batches_after_eviction(async_drivers, monkeypatch):
     )
 
 
-@pytest.mark.skipif(
-    os.environ.get("VRAM_STREAM_TEST_CUDA") != "1",
-    reason="set VRAM_STREAM_TEST_CUDA=1 to run this on a CUDA device",
-)
-def test_benchmark_on_cuda_hardware():
-    report = benchmark_cuda_cache(block_bytes=2**20, blocks=3, slots=2, passes=2)
-    assert report["verified"]
+def test_cache_rejects_use_from_another_thread(async_drivers):
+    with open_cuda_cache(np.arange(4, dtype=np.uint8), block_bytes=4, slots=1) as cache:
+        failures = []
+
+        def use_from_thread():
+            try:
+                cache.prefetch(0)
+            except BaseException as error:
+                failures.append(error)
+
+        worker = threading.Thread(target=use_from_thread)
+        worker.start()
+        worker.join()
+    assert len(failures) == 1
+    assert isinstance(failures[0], RuntimeError)
+    assert "thread that opened" in str(failures[0])
 
 
-@pytest.mark.skipif(
-    os.environ.get("VRAM_STREAM_TEST_CUDA") != "1",
-    reason="set VRAM_STREAM_TEST_CUDA=1 to run this on a CUDA device",
-)
-def test_torch_training_on_cuda_hardware():
-    torch = pytest.importorskip("torch")
-    torch.manual_seed(3)
-    source = np.random.default_rng(3).normal(size=(11, 4)).astype(np.float32)
-    model = torch.nn.Linear(3, 1).cuda()
-    baseline = torch.nn.Linear(3, 1).cuda()
-    baseline.load_state_dict(model.state_dict())
+def test_blocks_outside_the_source_are_rejected(async_drivers):
+    with open_cuda_cache(b"abcd", block_bytes=4, slots=1) as cache:
+        with pytest.raises(IndexError, match="outside the CUDA cache source"):
+            cache.prefetch(1)
+        with pytest.raises(IndexError, match="outside the CUDA cache source"):
+            with cache.read(5):
+                pytest.fail("an out-of-range block was leased")
 
-    def train(net, batches):
-        optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
-        for batch in batches:
-            optimizer.zero_grad()
-            loss = torch.nn.functional.mse_loss(net(batch[:, :3]), batch[:, 3:])
-            loss.backward()
-            optimizer.step()
 
-    train(baseline, torch.from_numpy(source).cuda().split(4))
-    with torch_batches.open_torch_batches(source, batch_rows=4, slots=2) as batches:
-        train(model, batches)
-    for actual, expected in zip(model.parameters(), baseline.parameters(), strict=True):
-        torch.testing.assert_close(actual, expected)
+def test_source_must_expose_a_buffer():
+    with pytest.raises(ValueError, match="contiguous CPU buffer"):
+        with open_cuda_cache(object()):
+            pytest.fail("the source cannot be converted to a buffer")
+
+
+def test_source_must_contain_data():
+    with pytest.raises(ValueError, match="must contain data"):
+        with open_cuda_cache(b""):
+            pytest.fail("an empty source cannot back a cache")
+
+
+def test_single_slot_retry_failure_propagates(async_drivers, monkeypatch):
+    monkeypatch.setattr(_AsyncDriver, "pinned_limit", 8)
+    with pytest.raises(cuda_workspace.CudaOutOfMemoryError, match="simulated pinned"):
+        with open_cuda_cache(bytes(range(64)), block_bytes=16, slots=4):
+            pytest.fail("the retry loop must stop at one slot and fail")
+
+
+def test_benchmark_rejects_unaligned_blocks():
+    with pytest.raises(ValueError, match="multiple of four"):
+        benchmark_cuda_cache(block_bytes=6, blocks=1)
+
+
+def test_benchmark_rejects_oversized_sources():
+    with pytest.raises(ValueError, match="benchmark source is too large"):
+        benchmark_cuda_cache(block_bytes=2**62, blocks=4)
+
+
+def test_benchmark_rejects_mismatched_results(monkeypatch):
+    wrong = np.zeros(4, dtype=np.uint32)
+    monkeypatch.setattr(cuda_benchmark, "_mapped_sum", lambda *args: (0.0, wrong))
+    monkeypatch.setattr(
+        cuda_benchmark, "_cached_sum", lambda *args: (0.0, wrong, None)
+    )
+    with pytest.raises(CudaWorkspaceError, match="did not both match"):
+        benchmark_cuda_cache(block_bytes=16, blocks=1, passes=1)

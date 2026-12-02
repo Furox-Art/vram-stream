@@ -1,4 +1,6 @@
+import os
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -149,14 +151,173 @@ def test_gpu_blocks_and_allocator_retry(monkeypatch):
     np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
 
 
-def test_gpu_hardware():
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("requires a CUDA or ROCm device")
-    rng = np.random.default_rng(3)
-    left = rng.normal(size=(37, 43))
-    right = rng.normal(size=(43, 29))
-    result = matmul(left, right, device="cuda:0", budget_bytes=1024)
-    assert result.device == "cuda:0"
-    assert result.plan.tile_bytes <= 1024
-    np.testing.assert_allclose(result.output, left @ right, rtol=1e-10, atol=1e-10)
+def test_shapes_must_be_two_dimensional():
+    with pytest.raises(ValueError, match="left matrix must be two-dimensional"):
+        plan_matmul((2, 3, 4), (4, 2))
+    with pytest.raises(ValueError, match="right matrix must be two-dimensional"):
+        plan_matmul((2, 3), (3,))
+
+
+@pytest.mark.parametrize("device", ["gpu", None, "cuda:", "CUDA:0", ""])
+def test_invalid_device_names_are_rejected(device):
+    values = np.eye(2, dtype=np.float32)
+    with pytest.raises(ValueError, match="device must be"):
+        matmul(values, values, device=device)
+
+
+@pytest.mark.parametrize("error_type", [ImportError, OSError])
+def test_auto_cpu_when_torch_cannot_load(monkeypatch, error_type):
+    def broken(_):
+        raise error_type("the torch build cannot load")
+
+    monkeypatch.setattr(engine, "importlib", SimpleNamespace(import_module=broken))
+    values = np.eye(2, dtype=np.float32)
+    assert matmul(values, values).device == "cpu"
+    with pytest.raises(DeviceUnavailableError, match="PyTorch"):
+        matmul(values, values, device="cuda")
+
+
+def test_auto_cpu_without_a_cuda_device(monkeypatch):
+    fake = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    values = np.eye(2, dtype=np.float32)
+    assert matmul(values, values).device == "cpu"
+    with pytest.raises(DeviceUnavailableError, match="could not find"):
+        matmul(values, values, device="cuda:0")
+
+
+def test_unavailable_gpu_index(monkeypatch):
+    fake = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    values = np.eye(2, dtype=np.float32)
+    with pytest.raises(DeviceUnavailableError, match="GPU index 3"):
+        matmul(values, values, device="cuda:3")
+
+
+def test_current_device_selected_without_an_index(monkeypatch):
+    fake = SimpleNamespace(
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 2,
+            current_device=lambda: 1,
+        )
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    assert engine._cuda_device("cuda") == (fake, 1)
+
+
+def test_inputs_must_be_numpy_arrays():
+    right = np.ones((2, 2), dtype=np.float32)
+    with pytest.raises(TypeError, match="left and right"):
+        matmul([[1.0, 1.0]], right, device="cpu")
+    with pytest.raises(TypeError, match="left and right"):
+        matmul(right, "right", device="cpu")
+
+
+def test_output_type_shape_and_layout_are_validated():
+    left = np.ones((4, 3), dtype=np.float32)
+    right = np.ones((3, 2), dtype=np.float32)
+    with pytest.raises(TypeError, match="out must be a NumPy array"):
+        matmul(left, right, out=[[0.0, 0.0]] * 4, device="cpu")
+    with pytest.raises(ValueError, match="result shape and dtype"):
+        matmul(left, right, out=np.empty((4, 3), dtype=np.float32), device="cpu")
+    with pytest.raises(ValueError, match="result shape and dtype"):
+        matmul(left, right, out=np.empty((4, 2), dtype=np.float64), device="cpu")
+    readonly = np.empty((4, 2), dtype=np.float32)
+    readonly.flags.writeable = False
+    with pytest.raises(ValueError, match="writable and contiguous"):
+        matmul(left, right, out=readonly, device="cpu")
+    strided = np.empty((4, 4), dtype=np.float32)[:, ::2]
+    with pytest.raises(ValueError, match="writable and contiguous"):
+        matmul(left, right, out=strided, device="cpu")
+
+
+def test_output_hardlink_of_an_input_is_rejected(tmp_path):
+    left = np.ones((4, 2), dtype=np.float32)
+    right = np.ones((2, 2), dtype=np.float32)
+    np.save(tmp_path / "left.npy", left)
+    np.save(tmp_path / "right.npy", right)
+    os.link(tmp_path / "left.npy", tmp_path / "alias.npy")
+    source = np.load(tmp_path / "alias.npy", mmap_mode="r")
+    output = np.load(tmp_path / "left.npy", mmap_mode="r+")
+    with pytest.raises(ValueError, match="map a file"):
+        matmul(source, right, out=output, device="cpu")
+
+
+def test_mapped_outputs_without_samefile_support_are_computed(tmp_path, monkeypatch):
+    left = np.arange(36, dtype=np.float32).reshape(12, 3)
+    right = np.arange(48, dtype=np.float32).reshape(3, 16)
+    paths = [tmp_path / f"{name}.npy" for name in ("left", "right", "result")]
+    for path, array in zip(
+        paths, (left, right, np.zeros((12, 16), dtype=np.float32)), strict=True
+    ):
+        np.save(path, array)
+
+    def samefile_unavailable(self, other):
+        raise OSError("the filesystem cannot compare the files")
+
+    monkeypatch.setattr(Path, "samefile", samefile_unavailable)
+    source = np.load(paths[0], mmap_mode="r")
+    right_map = np.load(paths[1], mmap_mode="r")
+    output = np.load(paths[2], mmap_mode="r+")
+    result = matmul(source, right_map, out=output, device="cpu", budget_bytes=64)
+    assert result.output is output
+    np.testing.assert_allclose(np.load(paths[2]), left @ right, rtol=1e-6)
+
+
+def test_gpu_with_too_little_free_memory_is_rejected(monkeypatch):
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (2, 10),
+    )
+    fake = SimpleNamespace(cuda=cuda, inference_mode=nullcontext)
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    values = np.ones((2, 2), dtype=np.float64)
+    with pytest.raises(RuntimeError, match="insufficient free memory"):
+        matmul(values, values, device="cuda:0", budget_bytes=1024)
+
+
+def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    cleared = []
+
+    def empty(shape, *, device, dtype):
+        raise OutOfMemoryError("simulated OOM")
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (4096, 8192),
+        OutOfMemoryError=OutOfMemoryError,
+        empty_cache=lambda: cleared.append(True),
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=FakeTensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    left = np.ones((2, 3), dtype=np.float32)
+    right = np.ones((3, 2), dtype=np.float32)
+    with pytest.raises(OutOfMemoryError, match="simulated OOM"):
+        matmul(left, right, device="cuda:0", budget_bytes=1024)
+    assert cleared

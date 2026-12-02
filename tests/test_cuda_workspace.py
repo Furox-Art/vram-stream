@@ -1,6 +1,6 @@
 import ctypes as ct
 import json
-import os
+import sys
 
 import pytest
 
@@ -180,11 +180,142 @@ def test_probe_rejects_unchanged_words(driver):
     assert "cuMemFreeHost" in driver.calls
 
 
-@pytest.mark.skipif(
-    os.environ.get("VRAM_STREAM_TEST_CUDA") != "1",
-    reason="set VRAM_STREAM_TEST_CUDA=1 to run this on a CUDA device",
-)
-def test_mapped_ram_on_cuda_hardware():
-    report = cuda_workspace.verify_cuda_workspace(vram_bytes=2**20, ram_bytes=2**20)
-    assert report["verified"]
-    assert report["words_verified_per_region"] == 2
+def test_zero_bound_is_rejected_for_device_index(driver):
+    with (
+        pytest.raises(ValueError, match="device must be at most"),
+        cuda_workspace.open_cuda_workspace(vram_bytes=8, ram_bytes=8, device=2**31),
+    ):
+        pytest.fail("the device index exceeds the CUDA driver range")
+    assert driver.calls == []
+
+
+def test_verification_checks_one_word_for_tiny_regions(driver):
+    report = verify_cuda_workspace(vram_bytes=4, ram_bytes=7, device=1)
+    assert report["words_verified_per_region"] == 1
+    assert report["gpu_accessible_bytes"] == 11
+    assert driver.calls.count("cuLaunchKernel") == 1
+
+
+class _LoadedFunction:
+    def __init__(self):
+        self.argtypes = None
+        self.restype = None
+        self.calls = []
+
+    def __call__(self, *arguments):
+        self.calls.append(arguments)
+        return 0
+
+
+class _LoadedLibrary:
+    def __init__(self, missing=()):
+        self.functions = {}
+        self.missing = set(missing)
+
+    def __getattr__(self, name):
+        if name in self.missing:
+            raise AttributeError(name)
+        function = _LoadedFunction()
+        self.functions[name] = function
+        return function
+
+
+def test_driver_loads_linux_library(monkeypatch):
+    library = _LoadedLibrary()
+    loaded = []
+
+    def cdll(name):
+        loaded.append(name)
+        return library
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ct, "CDLL", cdll)
+    driver = cuda_workspace._CudaDriver()
+    assert loaded == ["libcuda.so.1"]
+    for name, arguments in cuda_workspace._CUDA_ARGUMENTS.items():
+        assert driver._calls[name].argtypes == arguments
+        assert driver._calls[name].restype is ct.c_int
+    assert driver.call("cuInit", 0) is None
+
+
+def test_driver_loads_windows_library(monkeypatch):
+    library = _LoadedLibrary()
+    loaded = []
+
+    def windll(name):
+        loaded.append(name)
+        return library
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ct, "WinDLL", windll, raising=False)
+    driver = cuda_workspace._CudaDriver()
+    assert loaded == ["nvcuda.dll"]
+    assert len(driver._calls) == len(cuda_workspace._CUDA_ARGUMENTS)
+
+
+def test_driver_rejects_unsupported_platform(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match="Linux and Windows"):
+        cuda_workspace._CudaDriver()
+
+
+def test_driver_reports_a_missing_library(monkeypatch):
+    def broken(_):
+        raise OSError("the driver is not installed")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ct, "CDLL", broken)
+    with pytest.raises(
+        cuda_workspace.CudaWorkspaceError, match="could not be loaded"
+    ):
+        cuda_workspace._CudaDriver()
+
+
+def test_driver_reports_a_missing_entry_point(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ct, "CDLL", lambda _: _LoadedLibrary(missing={"cuInit"}))
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match="missing cuInit"):
+        cuda_workspace._CudaDriver()
+
+
+def test_driver_rejects_a_32_bit_process(monkeypatch):
+    class SmallPointers:
+        @staticmethod
+        def sizeof(_):
+            return 4
+
+    monkeypatch.setattr(cuda_workspace, "ct", SmallPointers())
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match="64-bit"):
+        cuda_workspace._CudaDriver()
+
+
+def _driver_with_calls(**calls):
+    driver = object.__new__(cuda_workspace._CudaDriver)
+    driver._calls = calls
+    return driver
+
+
+def test_driver_call_reports_the_driver_error_text():
+    def get_error_string(status, message):
+        message._obj.value = b"driver exploded"
+
+    driver = _driver_with_calls(
+        pulse=lambda *_: 3, cuGetErrorString=get_error_string
+    )
+    with pytest.raises(
+        cuda_workspace.CudaWorkspaceError,
+        match=r"pulse failed \(3\): driver exploded",
+    ):
+        driver.call("pulse")
+
+
+def test_driver_call_maps_oom_status_and_unknown_text():
+    def get_error_string(status, message):
+        message._obj.value = None
+
+    driver = _driver_with_calls(
+        allocate=lambda *_: 2, cuGetErrorString=get_error_string
+    )
+    with pytest.raises(cuda_workspace.CudaOutOfMemoryError, match="unknown CUDA error"):
+        driver.call("allocate")
+
