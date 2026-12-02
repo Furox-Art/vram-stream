@@ -1,0 +1,74 @@
+name: Publish to npm
+
+# Publishing runs through npm Trusted Publishing (OIDC). The npmjs.com trusted
+# publisher for this package must list this repository, this workflow file and
+# the `npm` environment. Until that registration exists the publish step fails
+# with an authentication error — expected on the first run; register, then
+# re-publish the release.
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish to npm via trusted OIDC
+    # GitHub fires `release: published` for prereleases too; prereleases stay
+    # GitHub-only so an installable prerelease can never land on npm.
+    if: github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require the release commit to be on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::release commit $(git rev-parse HEAD) is not an ancestor of origin/main"
+            exit 1
+          }
+
+      - name: Set up Node.js and npm registry
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Use npm with Trusted Publishing support
+        run: npm install --global npm@11.15.0
+
+      - name: Verify tag and version lockstep
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          package = json.loads(Path("package.json").read_text(encoding="utf-8"))
+          assert package["version"] == version, (
+              f"version drift: pyproject {version} vs package.json {package['version']}"
+          )
+          tag = os.environ["RELEASE_TAG"]
+          assert tag == f"v{version}", f"release tag {tag!r} does not match v{version}"
+          print(f"Validated {package['name']} {version} against tag {tag}")
+          PY
+
+      - name: Publish using GitHub OIDC (no npm token)
+        run: npm publish --provenance --access public
