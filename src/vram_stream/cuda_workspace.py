@@ -205,21 +205,17 @@ def open_cuda_workspace(
 
 
 def verify_cuda_workspace(*, vram_bytes: int, ram_bytes: int, device: int = 0) -> dict:
-    """Verify GPU reads and writes to both regions in one kernel launch."""
+    """Verify aligned endpoint words with at most two kernel launches."""
     vram_bytes = _integer(vram_bytes, "vram_bytes", 4)
     ram_bytes = _integer(ram_bytes, "ram_bytes", 4)
     with _allocate(vram_bytes, ram_bytes, device) as (cuda, workspace):
         vram_tail = (vram_bytes - 4) // 4 * 4
         ram_tail = (ram_bytes - 4) // 4 * 4
         offsets = [(0, 0)]
-        if vram_tail and ram_tail:
+        if vram_tail or ram_tail:
             offsets.append((vram_tail, ram_tail))
-
-        for vram_offset, ram_offset in offsets:
-            cuda.call(
-                "cuMemsetD32_v2", workspace.vram_device_pointer + vram_offset, 11, 1
-            )
-            ct.c_uint32.from_address(workspace.ram_host_pointer + ram_offset).value = 7
+        # A reused short-region word must not be written by concurrent lanes.
+        probes = [offsets] if vram_tail and ram_tail else [[pair] for pair in offsets]
 
         module = c_void_p()
         ptx = files("vram_stream").joinpath("verify_memory.ptx").read_bytes()
@@ -228,51 +224,69 @@ def verify_cuda_workspace(*, vram_bytes: int, ram_bytes: int, device: int = 0) -
             cleanup.callback(cuda.call, "cuModuleUnload", module)
             kernel = c_void_p()
             cuda.call("cuModuleGetFunction", ct.byref(kernel), module, b"verify_memory")
-            argument_values = (
-                _DEVICE_PTR(workspace.vram_device_pointer),
-                _DEVICE_PTR(workspace.ram_device_pointer),
-                _DEVICE_PTR(workspace.vram_device_pointer + vram_tail),
-                _DEVICE_PTR(workspace.ram_device_pointer + ram_tail),
-            )
-            parameters = (c_void_p * 4)(
-                *(ct.addressof(value) for value in argument_values)
-            )
-            cuda.call(
-                "cuLaunchKernel",
-                kernel,
-                1,
-                1,
-                1,
-                len(offsets),
-                1,
-                1,
-                0,
-                None,
-                parameters,
-                None,
-            )
-            cuda.call("cuCtxSynchronize")
-            for vram_offset, ram_offset in offsets:
-                vram_value = ct.c_uint32()
-                cuda.call(
-                    "cuMemcpyDtoH_v2",
-                    ct.byref(vram_value),
-                    workspace.vram_device_pointer + vram_offset,
-                    4,
-                )
-                ram_value = ct.c_uint32.from_address(
-                    workspace.ram_host_pointer + ram_offset
-                )
-                if (vram_value.value, ram_value.value) != (11 ^ 7, 11 + 7):
-                    raise CudaWorkspaceError(
-                        "GPU values did not match in both memory regions"
+            for probe in probes:
+                for vram_offset, ram_offset in probe:
+                    cuda.call(
+                        "cuMemsetD32_v2",
+                        workspace.vram_device_pointer + vram_offset,
+                        11,
+                        1,
                     )
+                    ct.c_uint32.from_address(
+                        workspace.ram_host_pointer + ram_offset
+                    ).value = 7
 
+                # Lane 0 reads the first arguments, including on a tail-only probe.
+                first_vram, first_ram = probe[0]
+                argument_values = (
+                    _DEVICE_PTR(workspace.vram_device_pointer + first_vram),
+                    _DEVICE_PTR(workspace.ram_device_pointer + first_ram),
+                    _DEVICE_PTR(workspace.vram_device_pointer + vram_tail),
+                    _DEVICE_PTR(workspace.ram_device_pointer + ram_tail),
+                )
+                parameters = (c_void_p * 4)(
+                    *(ct.addressof(value) for value in argument_values)
+                )
+                cuda.call(
+                    "cuLaunchKernel",
+                    kernel,
+                    1,
+                    1,
+                    1,
+                    len(probe),
+                    1,
+                    1,
+                    0,
+                    None,
+                    parameters,
+                    None,
+                )
+                cuda.call("cuCtxSynchronize")
+                for vram_offset, ram_offset in probe:
+                    vram_value = ct.c_uint32()
+                    cuda.call(
+                        "cuMemcpyDtoH_v2",
+                        ct.byref(vram_value),
+                        workspace.vram_device_pointer + vram_offset,
+                        4,
+                    )
+                    ram_value = ct.c_uint32.from_address(
+                        workspace.ram_host_pointer + ram_offset
+                    )
+                    if (vram_value.value, ram_value.value) != (11 ^ 7, 11 + 7):
+                        raise CudaWorkspaceError(
+                            "GPU values did not match in both memory regions"
+                        )
+
+        vram_words = len({vram_offset for vram_offset, _ in offsets})
+        ram_words = len({ram_offset for _, ram_offset in offsets})
         return {
             "device": f"cuda:{workspace.device}",
             "vram_bytes": workspace.vram_bytes,
             "mapped_ram_bytes": workspace.ram_bytes,
             "gpu_accessible_bytes": workspace.gpu_accessible_bytes,
-            "words_verified_per_region": len(offsets),
+            "words_verified_per_region": min(vram_words, ram_words),
+            "vram_words_verified": vram_words,
+            "ram_words_verified": ram_words,
             "verified": True,
         }

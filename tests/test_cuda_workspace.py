@@ -19,12 +19,21 @@ class SimulatedDriver:
     def __init__(self):
         self.calls = []
         self.failure = None
+        self.failure_call = None
         self.can_map = 1
         self.write_results = True
+        self.launch_offsets = []
+        self.probe_inputs = []
+        self.memset_offsets = []
+        self.readback_addresses = []
+        self.corrupt_word = None
+        self.corruptions = []
 
     def call(self, name, *args):
         self.calls.append(name)
-        if name == self.failure:
+        if name == self.failure and (
+            self.failure_call is None or self.calls.count(name) == self.failure_call
+        ):
             raise cuda_workspace.CudaWorkspaceError(f"simulated {name} failure")
         handler = getattr(self, name, None)
         if handler:
@@ -64,28 +73,52 @@ class SimulatedDriver:
 
     def cuMemsetD32_v2(self, device_pointer, value, count):
         assert count == 1
+        self.memset_offsets.append(device_pointer - ct.addressof(self.vram))
         ct.c_uint32.from_address(device_pointer).value = value
 
     def cuLaunchKernel(
         self, function, gx, gy, gz, bx, by, bz, shared, stream, params, extra
     ):
         assert (gx, gy, gz, by, bz, shared) == (1, 1, 1, 1, 1, 0)
-        if self.write_results:
-            pointers = [ct.c_uint64.from_address(address).value for address in params]
-            for lane in range(bx):
-                ram_address = (
-                    ct.addressof(self.ram)
-                    + pointers[2 * lane + 1]
-                    - self.ram_device_address
-                )
-                host = ct.c_uint32.from_address(ram_address)
-                device = ct.c_uint32.from_address(pointers[2 * lane])
+        assert function.value == 3
+        assert bx in (1, 2)
+        pointers = [ct.c_uint64.from_address(address).value for address in params]
+        # Match PTX: lane 0 uses the first pair, lane 1 uses the last pair.
+        offsets = tuple(
+            (
+                pointers[2 * lane] - ct.addressof(self.vram),
+                pointers[2 * lane + 1] - self.ram_device_address,
+            )
+            for lane in range(bx)
+        )
+        for region, size in enumerate((ct.sizeof(self.vram), ct.sizeof(self.ram))):
+            accessed = [pair[region] for pair in offsets]
+            assert all(
+                offset % 4 == 0 and 0 <= offset <= size - 4 for offset in accessed
+            )
+            assert len(set(accessed)) == bx, "concurrent duplicate writes"
+        self.launch_offsets.append(offsets)
+        inputs = []
+        for vram_offset, ram_offset in offsets:
+            host = ct.c_uint32.from_address(ct.addressof(self.ram) + ram_offset)
+            device = ct.c_uint32.from_address(ct.addressof(self.vram) + vram_offset)
+            inputs.append((device.value, host.value))
+            if self.write_results:
                 host.value, device.value = (
                     host.value + device.value,
                     host.value ^ device.value,
                 )
+            for region, offset, word in (
+                ("vram", vram_offset, device),
+                ("ram", ram_offset, host),
+            ):
+                if self.corrupt_word == (region, offset):
+                    word.value ^= 1
+                    self.corruptions.append((region, offset))
+        self.probe_inputs.append(tuple(inputs))
 
     def cuMemcpyDtoH_v2(self, output, device_pointer, size):
+        self.readback_addresses.append(device_pointer)
         ct.memmove(output, device_pointer, size)
 
 
@@ -159,6 +192,8 @@ def test_memory_command_verifies_writes_to_both_regions(driver, capsys):
         "mapped_ram_bytes": 2 * 2**20,
         "gpu_accessible_bytes": 3 * 2**20,
         "words_verified_per_region": 2,
+        "vram_words_verified": 2,
+        "ram_words_verified": 2,
         "verified": True,
     }
     assert driver.calls.count("cuLaunchKernel") == 1
@@ -170,6 +205,119 @@ def test_public_verify_entry_point_matches_cli(driver):
     assert report["verified"] is True
     assert report["words_verified_per_region"] == 2
     assert report["device"] == "cuda:0"
+
+
+@pytest.mark.parametrize(
+    "vram_bytes,ram_bytes,expected_probes,expected_counts",
+    [
+        (4, 12, [((0, 0),), ((0, 8),)], (1, 2)),
+        (12, 4, [((0, 0),), ((8, 0),)], (2, 1)),
+        (7, 12, [((0, 0),), ((0, 8),)], (1, 2)),
+        (12, 7, [((0, 0),), ((8, 0),)], (2, 1)),
+        (12, 12, [((0, 0), (8, 8))], (2, 2)),
+        (4, 7, [((0, 0),)], (1, 1)),
+    ],
+)
+def test_verifier_accesses_distinct_endpoints_without_races(
+    driver, vram_bytes, ram_bytes, expected_probes, expected_counts
+):
+    report = verify_cuda_workspace(vram_bytes=vram_bytes, ram_bytes=ram_bytes)
+    # Observe pointers actually dereferenced by the fake kernel, not report claims.
+    assert driver.launch_offsets == expected_probes
+    assert driver.probe_inputs == [
+        tuple((11, 7) for _ in probe) for probe in expected_probes
+    ]
+    vram_offsets = [vram for probe in expected_probes for vram, _ in probe]
+    assert driver.memset_offsets == vram_offsets
+    assert [
+        address - ct.addressof(driver.vram) for address in driver.readback_addresses
+    ] == vram_offsets
+    probe_calls = {
+        "cuMemsetD32_v2",
+        "cuLaunchKernel",
+        "cuCtxSynchronize",
+        "cuMemcpyDtoH_v2",
+    }
+    expected_calls = []
+    for probe in expected_probes:
+        expected_calls.extend(
+            ["cuMemsetD32_v2"] * len(probe)
+            + ["cuLaunchKernel", "cuCtxSynchronize"]
+            + ["cuMemcpyDtoH_v2"] * len(probe)
+        )
+    # The final synchronization belongs to region cleanup.
+    assert [call for call in driver.calls if call in probe_calls] == (
+        expected_calls + ["cuCtxSynchronize"]
+    )
+    for call in ("cuModuleLoadData", "cuModuleGetFunction", "cuModuleUnload"):
+        assert driver.calls.count(call) == 1
+    assert (
+        report["vram_words_verified"], report["ram_words_verified"]
+    ) == expected_counts
+    assert report["words_verified_per_region"] == min(expected_counts)
+    assert report["verified"] is True
+
+
+@pytest.mark.parametrize("vram_bytes,ram_bytes", [(4, 12), (12, 4), (7, 12), (12, 7)])
+def test_asymmetric_longer_tail_corruption_is_detected(driver, vram_bytes, ram_bytes):
+    driver.corrupt_word = ("vram" if vram_bytes == 12 else "ram", 8)
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match="did not match"):
+        verify_cuda_workspace(vram_bytes=vram_bytes, ram_bytes=ram_bytes)
+    assert driver.corruptions == [driver.corrupt_word]
+    assert len(driver.launch_offsets) == 2
+    assert driver.calls[-6:] == [
+        "cuModuleUnload",
+        "cuCtxSynchronize",
+        "cuMemFreeHost",
+        "cuMemFree_v2",
+        "cuCtxPopCurrent_v2",
+        "cuDevicePrimaryCtxRelease_v2",
+    ]
+
+
+@pytest.mark.parametrize("vram_bytes,ram_bytes", [(4, 12), (12, 4)])
+@pytest.mark.parametrize("region", ["vram", "ram"])
+def test_asymmetric_first_probe_is_checked_before_reuse(
+    driver, vram_bytes, ram_bytes, region
+):
+    driver.corrupt_word = (region, 0)
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match="did not match"):
+        verify_cuda_workspace(vram_bytes=vram_bytes, ram_bytes=ram_bytes)
+    assert driver.launch_offsets == [((0, 0),)]
+    assert driver.memset_offsets == [0]
+
+
+@pytest.mark.parametrize("vram_bytes,ram_bytes", [(4, 12), (12, 4)])
+@pytest.mark.parametrize(
+    "failure",
+    ["cuMemsetD32_v2", "cuLaunchKernel", "cuCtxSynchronize", "cuMemcpyDtoH_v2"],
+)
+def test_asymmetric_second_probe_failure_cleans_up(
+    driver, vram_bytes, ram_bytes, failure
+):
+    driver.failure = failure
+    driver.failure_call = 2
+    with pytest.raises(cuda_workspace.CudaWorkspaceError, match=f"simulated {failure}"):
+        verify_cuda_workspace(vram_bytes=vram_bytes, ram_bytes=ram_bytes)
+    assert driver.calls[:-6].count(failure) == 2
+    assert driver.calls[-6:] == [
+        "cuModuleUnload",
+        "cuCtxSynchronize",
+        "cuMemFreeHost",
+        "cuMemFree_v2",
+        "cuCtxPopCurrent_v2",
+        "cuDevicePrimaryCtxRelease_v2",
+    ]
+    for call in (
+        "cuModuleLoadData",
+        "cuModuleGetFunction",
+        "cuModuleUnload",
+        "cuMemFreeHost",
+        "cuMemFree_v2",
+        "cuCtxPopCurrent_v2",
+        "cuDevicePrimaryCtxRelease_v2",
+    ):
+        assert driver.calls.count(call) == 1
 
 
 def test_probe_rejects_unchanged_words(driver):

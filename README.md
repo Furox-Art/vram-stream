@@ -45,11 +45,22 @@ installed.
 vram-stream memory --device 0 --vram-mib 16 --ram-mib 16
 ```
 
-The command allocates both regions in the selected CUDA context. It writes
-initial values and launches one GPU kernel that combines values from VRAM
-and system RAM and writes results back to both. After synchronization it
-checks the results and reports each region's size and their total size.
-The check covers the first and last aligned 32-bit words of each region.
+The command allocates both regions in the selected CUDA context and checks
+the first and last aligned 32-bit words of each region. A kernel combines
+values from VRAM and system RAM and writes results back to both. It uses
+one launch with two threads when both regions have distinct endpoint words,
+or one launch with one thread when neither does. If only one region has a
+distinct last word (the other is 4–7 bytes), it uses two sequential one-thread
+launches. Each probe's words are initialized immediately before launch, then
+synchronized and checked before reusing the short region's word. The module
+and kernel are loaded once; no launch has threads writing the same word.
+
+The report includes each region's size and their total size.
+`vram_words_verified` and `ram_words_verified` count distinct verified words;
+`words_verified_per_region` is the guaranteed minimum of those two counts.
+Probing the short region twice still counts as one distinct word there.
+This bounded endpoint check does not test intervening or unaligned trailing
+bytes and is not full-memory or general GPU hardware validation.
 The CUDA driver compiles the bundled PTX kernel when the command runs.
 
 ## Use the workspace from Python
