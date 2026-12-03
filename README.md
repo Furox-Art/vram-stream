@@ -26,9 +26,18 @@ python -m pip install vram-stream
 
 # Or from a source checkout:
 python -m pip install .
-
-[PyPI](https://pypi.org/project/vram-stream/0.4.0/)
 ```
+
+The npm package is a wrapper around the Python CLI, so install the matching
+`vram-stream` Python release in an active environment and then run:
+
+```bash
+npm install -g vram-stream
+```
+
+If the wrapper cannot detect a suitable Python interpreter, set
+`VRAM_STREAM_PYTHON` to the Python executable that has the matching package
+installed.
 
 ## Verify the memory connection
 
@@ -386,3 +395,12 @@ for the inputs and the full output. Tile size controls the data buffers. Host
 memory usage also depends on arrays held by the caller, the filesystem cache
 and the numerical library. Smaller tiles can increase transfer and compute
 overhead. Floating-point results can vary with dtype, device and tile size.
+
+## Release
+
+Stable GitHub Releases with a tag equal to both the pyproject.toml and
+package.json versions, in the form `v<version>`, publish automatically;
+prereleases are skipped. `.github/workflows/release-pypi.yml` publishes the
+Python package to PyPI through OIDC Trusted Publishing (environment `pypi`),
+and `.github/workflows/npm-publish.yml` publishes the npm wrapper through
+OIDC (environment `npm`). Neither workflow stores a token.
