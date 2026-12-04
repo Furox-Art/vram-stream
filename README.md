@@ -20,11 +20,12 @@ Use 64-bit Python 3.11 or later on Linux or Windows. The memory workspace
 requires an NVIDIA driver and a CUDA device with mapped host memory support.
 
 ```bash
-git clone https://github.com/Furox-Art/vram-stream.git
-cd vram-stream
+# From PyPI:
 python -m pip install vram-stream
 
 # Or from a source checkout:
+git clone https://github.com/Furox-Art/vram-stream.git
+cd vram-stream
 python -m pip install .
 ```
 
@@ -301,9 +302,18 @@ That field describes requested reads, with hardware caching and interconnect
 traffic left to GPU profiling. Results characterize this workload. Actual
 training throughput depends on the model, reuse, memory budget and device.
 
-The default `pytest` run collects `tests/` only, skips nothing and enforces
-100% statement and branch coverage. Real-device checks live in
-`hardware_tests/`, outside the default test paths. For a real GPU check,
+A plain `pytest` run collects `tests/` only and skips nothing; it does not
+measure coverage. Coverage is configured in `pyproject.toml`, so every run
+that passes `--cov=vram_stream` measures branches and fails below 100%
+statement and branch coverage. CI runs
+
+```bash
+python -m pytest -q -rs --cov=vram_stream --cov-branch \
+  --cov-report=term-missing --cov-fail-under=100
+```
+
+and also fails when the default suite reports a skip. Real-device checks live
+in `hardware_tests/`, outside the default test paths. For a real GPU check,
 install the checkout with its test dependencies and run them with
 `VRAM_STREAM_TEST_CUDA=1`:
 
