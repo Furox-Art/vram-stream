@@ -30,3 +30,12 @@ vram_stream = ["*.ptx"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+
+# Every coverage run of this project measures branches and fails below 100%,
+# so the gate does not depend on the flags a caller happens to pass.
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true

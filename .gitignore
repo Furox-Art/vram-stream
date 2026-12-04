@@ -6,3 +6,9 @@ __pycache__/
 *.py[cod]
 build/
 dist/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+pytest.log
+pytest-quality.xml
