@@ -1,0 +1,116 @@
+name: Bug report
+description: Something vram-stream did that contradicts its documented behaviour
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `vram-stream` documents its memory behaviour precisely, so a useful bug
+        report shows the documented behaviour and the real behaviour side by
+        side. If the problem is a security vulnerability rather than a defect,
+        do not file it here — use the private advisory route in SECURITY.md.
+
+  - type: textarea
+    id: expected-vs-actual
+    attributes:
+      label: What happened, and what the documentation says should happen
+      description: Quote the exact error or unexpected output, and name the README section, command help or API docstring that says otherwise.
+      placeholder: |
+        `vram-stream memory --device 0 --vram-mib 16 --ram-mib 16` printed
+        `"words_verified_per_region": 2` for a 16 MiB region, but the README
+        says the report counts distinct verified endpoint words.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest command, Python snippet or `.npy` inputs that show it. A failing minimal case is far more useful than a description of your real training run.
+      placeholder: |
+        1. `python -m pip install vram-stream`
+        2. `vram-stream plan --left 80000 40000 --right 40000 60000 --budget-mib 64`
+        3. observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: commands
+    attributes:
+      label: Exact commands and output
+      description: Include the exit code, not just stdout. `echo $?` is the part that usually matters.
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version and registry
+      description: Which artifact did you install, and from where? For a source checkout, give the commit.
+      placeholder: "PyPI 0.4.0, or main at <commit>"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: entry-point
+    attributes:
+      label: Which entry point
+      multiple: true
+      options:
+        - "vram-stream memory"
+        - "vram-stream benchmark"
+        - "vram-stream info"
+        - "vram-stream plan"
+        - "vram-stream matmul"
+        - "npm wrapper (npm install -g vram-stream / npx vram-stream)"
+        - "Python API: open_cuda_workspace / verify_cuda_workspace"
+        - "Python API: open_cuda_cache"
+        - "Python API: open_torch_batches / prefetch_dataloader"
+        - "Python API: offload_model / offload_activations"
+        - "Python API: create_offload_trainer / zero3_cpu_offload_config"
+        - "Python API: matmul / plan_matmul"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu
+    attributes:
+      label: Did this involve a CUDA device?
+      description: "The default suite in `tests/` is CPU-only. The checks in `hardware_tests/` are opt-in: they need a GPU, or one of `VRAM_STREAM_TEST_CUDA=1`, `VRAM_STREAM_TEST_TRAINER=1` and `VRAM_STREAM_TEST_DEEPSPEED=1`."
+      options:
+        - "Yes — it needs an NVIDIA driver and a CUDA device with mapped host memory"
+        - "No — planner, matrix engine, cache logic or CLI on CPU"
+        - "Not checked"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: "Operating system and Python version. Add the Node version for the npm wrapper, and the NVIDIA driver, CUDA device and PyTorch build when a GPU is involved."
+      placeholder: "Windows 11, CPython 3.12, PyTorch 2.8.0+cu128, RTX 4090"
+    validations:
+      required: true
+
+  - type: textarea
+    id: info-output
+    attributes:
+      label: "`vram-stream info` output"
+      description: Machine-readable device report for the matrix commands. It is the first thing asked for when triaging a device or backend problem.
+      render: json
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open and closed issues for this already.
+          required: true
+        - label: I read SECURITY.md and this is a defect, not a vulnerability.
+          required: true
+        - label: I removed tokens, credentials, private paths and private training data from anything I pasted.
+          required: true

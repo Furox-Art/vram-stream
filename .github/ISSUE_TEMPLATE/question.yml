@@ -1,0 +1,71 @@
+name: Question
+description: How to use, configure or interpret vram-stream
+title: ""
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For behaviour that contradicts the documentation, use the bug report
+        template instead — a question that turns out to be a defect is faster to
+        act on as a bug. For a suspected vulnerability, use the private advisory
+        route in SECURITY.md and do not open a public issue.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do
+      description: Include the command or Python call you ran, the shapes or sizes involved, and what you expected.
+      placeholder: |
+        I want `open_cuda_cache` to keep a 40 GiB memory-mapped dataset within
+        8 GiB of VRAM and 4 GiB of pinned RAM, and I am not sure which of
+        `slots`, `vram_budget_bytes` and `pinned_budget_bytes` to set.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Relevant command output or code
+      description: The JSON reports from `vram-stream memory`, `benchmark`, `info`, `plan` or `matmul` are usually what is needed. Redact anything private.
+      render: json
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version and entry point
+      description: Which artifact did you install, and which command or API are you calling?
+      placeholder: "PyPI 0.4.0, vram-stream matmul"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu
+    attributes:
+      label: Does your question involve a CUDA device?
+      options:
+        - "Yes — an NVIDIA driver and a CUDA device with mapped host memory"
+        - "No — planner, matrix engine, cache logic or CLI on CPU"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: "Operating system and Python version; add the Node version for the npm wrapper and the PyTorch build when training is involved."
+      placeholder: "Linux, CPython 3.11, PyTorch 2.8.0+cu128"
+    validations:
+      required: true
+
+  - type: textarea
+    id: read
+    attributes:
+      label: What you have already read
+      description: README.md covers install, the memory check, the cache, the PyTorch and Trainer integrations, the matrix commands and the release process.
+      placeholder: "README.md, the 'Matrix buffer sizing' section"
+    validations:
+      required: false

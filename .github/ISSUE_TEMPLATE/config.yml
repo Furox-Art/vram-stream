@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Furox-Art/vram-stream/security/advisories/new
+    about: Private route for a suspected vulnerability. Do not open a public issue for one.
+  - name: Code of conduct report
+    url: https://github.com/Furox-Art/vram-stream/blob/main/CODE_OF_CONDUCT.md
+    about: Reporting here is public. Use the private address in the Code of Conduct instead.
+  - name: Before filing a bug
+    url: https://github.com/Furox-Art/vram-stream/blob/main/CONTRIBUTING.md
+    about: The install and test commands CI runs, the 100% coverage floor, and the hardware test opt-ins.

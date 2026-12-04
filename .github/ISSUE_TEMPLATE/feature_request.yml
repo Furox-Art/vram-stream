@@ -1,0 +1,94 @@
+name: Feature request
+description: Propose a CLI command, flag, Python API, integration or documentation change
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read CONTRIBUTING.md before proposing. The constraints that decide most
+        proposals are that `tests/` must keep 100% statement and branch coverage,
+        the default suite must never report a skip, `ruff` and `mypy` must stay
+        clean, and any command or flag you document in README.md has to exist.
+        Say which of those your idea respects.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What cannot be done today
+      description: Describe the situation, not the solution. What memory, caching or offload decision can you not currently make?
+      placeholder: |
+        I cannot cap the pinned RAM the cache uses independently of the VRAM
+        budget, because `open_cuda_cache` only exposes `block_bytes`, `slots`,
+        `vram_budget_bytes` and `pinned_budget_bytes` ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The interface you have in mind — a new subcommand, CLI flag, keyword argument, report field or environment variable.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CUDA workspace (open_cuda_workspace, verify_cuda_workspace, vram-stream memory)
+        - VRAM cache (open_cuda_cache, vram-stream benchmark)
+        - PyTorch batches and dataloader prefetch (open_torch_batches, prefetch_dataloader)
+        - FSDP2 offload (offload_model, offload_activations)
+        - Hugging Face Trainer and DeepSpeed ZeRO-3 (create_offload_trainer, zero3_cpu_offload_config)
+        - Blocked matrix engine (matmul, plan_matmul, vram-stream plan, vram-stream matmul, vram-stream info)
+        - CLI
+        - npm wrapper
+        - Tests or CI
+        - Documentation accuracy
+        - Packaging or release process
+        - Performance
+    validations:
+      required: true
+
+  - type: dropdown
+    id: where-it-runs
+    attributes:
+      label: Where must it be tested
+      description: CI runs the default suite on Linux, Windows and macOS without a GPU, so anything that needs a CUDA device belongs in `hardware_tests/`.
+      options:
+        - CPU only — covered by the default suite in `tests/`
+        - Needs a CUDA device — belongs in `hardware_tests/` behind `VRAM_STREAM_TEST_CUDA=1`
+        - Needs the real Trainer or DeepSpeed path — behind `VRAM_STREAM_TEST_TRAINER` or `VRAM_STREAM_TEST_DEEPSPEED`
+        - Both CPU and GPU
+        - Not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: How this keeps the repository's gates green
+      description: Tick what your change preserves. If none apply, say why the gate still holds.
+      options:
+        - label: New or changed behaviour is covered by tests, so the 100% statement and branch coverage floor still passes.
+        - label: The default suite in `tests/` still reports no skipped tests.
+        - label: The `ruff check --no-cache src tests hardware_tests` and `mypy --ignore-missing-imports src/vram_stream` gates stay clean.
+        - label: README.md is updated in the same change, and every documented command or flag exists.
+        - label: If a release is involved, `pyproject.toml` and `package.json` keep the same version.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+
+  - type: textarea
+    id: contribution
+    attributes:
+      label: Willing to implement it
+      description: No bot opens pull requests here; a human pull request is the way a change lands.
+    validations:
+      required: false
