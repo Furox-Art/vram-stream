@@ -56,10 +56,11 @@ def _cuda_device(device: str):
 
 
 def _mapped_path(array: np.ndarray) -> Path | None:
-    while isinstance(array, np.ndarray):
-        if isinstance(array, np.memmap) and array.filename is not None:
-            return Path(array.filename).resolve()
-        array = array.base
+    current: object = array
+    while isinstance(current, np.ndarray):
+        if isinstance(current, np.memmap) and current.filename is not None:
+            return Path(current.filename).resolve()
+        current = current.base
     return None
 
 
@@ -78,14 +79,15 @@ def _check_output(
     for source in (left, right):
         if np.may_share_memory(out, source):
             raise ValueError("out must not share memory with either input")
-        path = _mapped_path(source) if mapped is not None else None
-        if path is not None:
-            try:
-                same_file = mapped == path or mapped.samefile(path)
-            except OSError:
-                same_file = mapped == path
-            if same_file:
-                raise ValueError("out must not map a file used as input")
+        if mapped is not None:
+            path = _mapped_path(source)
+            if path is not None:
+                try:
+                    same_file = mapped == path or mapped.samefile(path)
+                except OSError:
+                    same_file = mapped == path
+                if same_file:
+                    raise ValueError("out must not map a file used as input")
 
 
 def _blocks(length: int, width: int):

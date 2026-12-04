@@ -273,6 +273,17 @@ def test_mapped_outputs_without_samefile_support_are_computed(tmp_path, monkeypa
     np.testing.assert_allclose(np.load(paths[2]), left @ right, rtol=1e-6)
 
 
+def test_mapped_output_accepts_inputs_that_map_no_file(tmp_path):
+    left = np.arange(36, dtype=np.float32).reshape(12, 3)
+    right = np.arange(48, dtype=np.float32).reshape(3, 16)
+    path = tmp_path / "result.npy"
+    np.save(path, np.zeros((12, 16), dtype=np.float32))
+    output = np.load(path, mmap_mode="r+")
+    result = matmul(left, right, out=output, device="cpu", budget_bytes=64)
+    assert result.output is output
+    np.testing.assert_allclose(np.load(path), left @ right, rtol=1e-6)
+
+
 def test_gpu_with_too_little_free_memory_is_rejected(monkeypatch):
     cuda = SimpleNamespace(
         is_available=lambda: True,

@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_void_p
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import cast
 
 from .planner import _integer
 
@@ -172,8 +173,14 @@ def _regions(
 
         # Finish device work before releasing either region.
         cleanup.callback(cuda.call, "cuCtxSynchronize")
+        # cuMemHostAlloc succeeded, so the host allocation has an address.
         yield CudaWorkspace(
-            device, vram_bytes, ram_bytes, vram.value, mapped_ram.value, host.value
+            device,
+            vram_bytes,
+            ram_bytes,
+            vram.value,
+            mapped_ram.value,
+            cast(int, host.value),
         )
 
 
