@@ -16,8 +16,11 @@ RAM using PyTorch FSDP2 or Hugging Face Trainer with DeepSpeed.
 
 ## Install
 
-Use 64-bit Python 3.11 or later on Linux or Windows. The memory workspace
-requires an NVIDIA driver and a CUDA device with mapped host memory support.
+Use 64-bit Python 3.11 or later. The memory workspace requires Linux or Windows
+with an NVIDIA driver and a CUDA device with mapped host memory support; on any
+other platform it raises `CudaWorkspaceError`. Everything else — planner, matrix
+engine, cache and CLI — runs anywhere, and CI verifies the whole suite on Linux,
+Windows and macOS.
 
 ```bash
 # From PyPI:
