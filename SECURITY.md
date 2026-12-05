@@ -13,9 +13,10 @@ not.
 | `0.4.1` | Yes | The current release on PyPI and npm, and the version declared in `pyproject.toml` and `package.json`. |
 | `0.0.0-stage` on npm | No | A placeholder package that reserves the npm name. Its registry record has no `bin` entry, so it installs no `vram-stream` command. |
 
-At the time of writing, `0.4.0` is the only release published to PyPI or npm —
-apart from the `0.0.0-stage` placeholder above — and the repository has no tags or
-GitHub Releases. Reproduce a report against `0.4.0` or against `main`.
+`0.4.1` is the current release published to PyPI and npm — apart from the
+`0.0.0-stage` placeholder above — and the repository tags it as `v0.4.1` with a
+matching GitHub Release. `0.4.0` stays published but has no tag or GitHub
+Release in this repository. Reproduce a report against `0.4.1` or against `main`.
 
 ## Reporting a vulnerability
 

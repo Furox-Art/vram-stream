@@ -433,6 +433,6 @@ to PyPI through OIDC Trusted Publishing (environment `pypi`), and
 the release tag to be `v<version>` for the `pyproject.toml` version, and the
 npm job requires `package.json` to carry the same version.
 
-This repository currently has no tags and no GitHub Releases, so neither
-workflow has ever run here. Version 0.4.0 is published on PyPI and npm, but
-the repository contains no tag and no GitHub Release for it.
+Release `v0.4.1` is tagged in this repository and published as a GitHub
+Release, and both workflows ran from it. Version 0.4.0 is still published on
+PyPI and npm, but the repository has no tag and no GitHub Release for it.
