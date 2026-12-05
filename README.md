@@ -3,6 +3,9 @@
 [![npm version](https://img.shields.io/npm/v/vram-stream.svg)](https://www.npmjs.com/package/vram-stream)
 [![PyPI](https://img.shields.io/pypi/v/vram-stream.svg)](https://pypi.org/project/vram-stream/)
 
+Current version: 0.4.0 — the version in `pyproject.toml` and `package.json`,
+and the version published on PyPI and npm.
+
 Open a CUDA workspace with a device-memory region and a system-RAM region.
 Both regions are addressable by the same CUDA kernel. The system-RAM region
 is pinned and mapped into the GPU's address space so kernel loads and stores
@@ -422,9 +425,14 @@ overhead. Floating-point results can vary with dtype, device and tile size.
 
 ## Release
 
-Stable GitHub Releases with a tag equal to both the pyproject.toml and
-package.json versions, in the form `v<version>`, publish automatically;
-prereleases are skipped. `.github/workflows/release-pypi.yml` publishes the
-Python package to PyPI through OIDC Trusted Publishing (environment `pypi`),
-and `.github/workflows/npm-publish.yml` publishes the npm wrapper through
-OIDC (environment `npm`). Neither workflow stores a token.
+Both publish workflows trigger on a published GitHub Release and skip
+prereleases: `.github/workflows/release-pypi.yml` publishes the Python package
+to PyPI through OIDC Trusted Publishing (environment `pypi`), and
+`.github/workflows/npm-publish.yml` publishes the npm wrapper through OIDC
+(environment `npm`). Neither workflow stores a token. The PyPI job requires
+the release tag to be `v<version>` for the `pyproject.toml` version, and the
+npm job requires `package.json` to carry the same version.
+
+This repository currently has no tags and no GitHub Releases, so neither
+workflow has ever run here. Version 0.4.0 is published on PyPI and npm, but
+the repository contains no tag and no GitHub Release for it.
