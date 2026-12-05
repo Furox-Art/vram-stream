@@ -37,7 +37,7 @@ body:
     attributes:
       label: Version and entry point
       description: Which artifact did you install, and which command or API are you calling?
-      placeholder: "PyPI 0.4.0, vram-stream matmul"
+      placeholder: "PyPI 0.4.1, vram-stream matmul"
     validations:
       required: true
 

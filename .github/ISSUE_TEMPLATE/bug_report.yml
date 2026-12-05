@@ -49,7 +49,7 @@ body:
     attributes:
       label: Version and registry
       description: Which artifact did you install, and from where? For a source checkout, give the commit.
-      placeholder: "PyPI 0.4.0, or main at <commit>"
+      placeholder: "PyPI 0.4.1, or main at <commit>"
     validations:
       required: true
 

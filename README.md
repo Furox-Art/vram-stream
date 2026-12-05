@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/vram-stream.svg)](https://www.npmjs.com/package/vram-stream)
 [![PyPI](https://img.shields.io/pypi/v/vram-stream.svg)](https://pypi.org/project/vram-stream/)
 
-Current version: 0.4.0 — the version in `pyproject.toml` and `package.json`,
+Current version: 0.4.1 — the version in `pyproject.toml` and `package.json`,
 and the version published on PyPI and npm.
 
 Open a CUDA workspace with a device-memory region and a system-RAM region.
