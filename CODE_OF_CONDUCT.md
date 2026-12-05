@@ -59,21 +59,31 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-**real.furkannn@gmail.com** (the address published on this project's npm
-maintainer record). All complaints will be reviewed and investigated promptly and
-fairly.
+reported to the project maintainer, **@Furox-Art**, through GitHub.
+
+Do not open a public issue, discussion, or pull request containing a conduct
+report. A public thread exposes the reporter and publishes the allegation
+before anyone has reviewed it. Contact @Furox-Art on GitHub at
+<https://github.com/Furox-Art> and ask for a private enforcement channel. If
+you cannot reach a private channel, open a minimal issue that says only that
+you need to speak with the maintainer privately; do not include names, logs,
+screenshots, or incident details in that issue.
+
+Include, when you can:
+
+- what happened and where it happened;
+- when it happened and whether it is ongoing;
+- links or screenshots only if they can be shared safely;
+- whether you want your identity kept confidential;
+- whether the maintainer is involved, so a conflict-of-interest check can be
+  made.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
 
-**Do not report Code of Conduct violations through GitHub Issues.** A public
-issue thread exposes the reporter and permanently publishes the allegation before
-anyone has reviewed it. Use the email address above instead.
-
 For anything that is a security vulnerability rather than a conduct matter, use
 the private route in [SECURITY.md](https://github.com/Furox-Art/vram-stream/blob/main/SECURITY.md)
-rather than this address.
+instead.
 
 ## Enforcement Guidelines
 
