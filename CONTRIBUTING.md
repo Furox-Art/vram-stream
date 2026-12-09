@@ -72,7 +72,9 @@ vram-stream plan --left 80000 40000 --right 40000 60000 --budget-mib 64
 
 Real-device checks live in `hardware_tests/`, outside the default test paths, so
 the default suite never collects them. On a machine with an NVIDIA GPU, install
-the checkout with its test dependencies and opt in with `VRAM_STREAM_TEST_CUDA`:
+the checkout with its test dependencies and opt in with `VRAM_STREAM_TEST_CUDA`
+(the engine hardware test has no env gate of its own: it runs whenever torch and
+a GPU are present and skips otherwise):
 
 ```bash
 VRAM_STREAM_TEST_CUDA=1 python -m pytest -q hardware_tests
@@ -101,8 +103,10 @@ arguments and returns its exit status. `VRAM_STREAM_PYTHON` overrides interprete
 detection. `package.json` declares `engines.node >= 18`, and the publish workflow
 uses Node 24.
 
-`package.json` has no test script, so there is no npm test command to run. The
-wrapper is covered by the version-lockstep check in
+`package.json` has no test script, so there is no npm test command to run,
+and the wrapper's interpreter detection and exit-code propagation are not
+executed by any test in this repository. The version surfaces themselves are
+pinned by the Python lockstep test in `tests/` and by the publish-time check in
 `.github/workflows/npm-publish.yml`, which fails when `package.json` and
 `pyproject.toml` disagree on the version.
 
@@ -147,8 +151,11 @@ the `pyproject.toml` and `package.json` versions, publishes automatically.
 Prereleases are skipped by both publish workflows. `.github/workflows/release-pypi.yml`
 publishes the Python package to PyPI through OIDC Trusted Publishing (environment
 `pypi`) and `.github/workflows/npm-publish.yml` publishes the npm wrapper through
-OIDC (environment `npm`). Neither workflow stores a token. No release has been cut
-yet; the repository has no tags or GitHub Releases.
+OIDC (environment `npm`). Neither workflow stores a token. Release `v0.4.1` is
+tagged and published; version 0.4.0 remains published on PyPI and npm without a
+repository tag. Both publish jobs also require the release commit to be an
+ancestor of `origin/main`, and the npm job additionally asserts the tag is
+`v<version>`.
 
 ## Conduct and security
 

@@ -21,9 +21,10 @@ RAM using PyTorch FSDP2 or Hugging Face Trainer with DeepSpeed.
 
 Use 64-bit Python 3.11 or later. The memory workspace requires Linux or Windows
 with an NVIDIA driver and a CUDA device with mapped host memory support; on any
-other platform it raises `CudaWorkspaceError`. Everything else — planner, matrix
-engine, cache and CLI — runs anywhere, and CI verifies the whole suite on Linux,
-Windows and macOS.
+other platform it raises `CudaWorkspaceError`. The planner, the CPU matrix
+engine and the cache logic run anywhere, and CI verifies the whole suite on
+Linux, Windows and macOS; opening a CUDA cache still goes through the workspace
+above and therefore needs Linux or Windows with a mapped-memory CUDA device.
 
 ```bash
 # From PyPI:
@@ -35,8 +36,9 @@ cd vram-stream
 python -m pip install .
 ```
 
-The npm package is a wrapper around the Python CLI, so install the matching
-`vram-stream` Python release in an active environment and then run:
+The npm package is a wrapper around the Python CLI and requires Node.js >=18.
+Install the matching `vram-stream` Python release (the wrapper requires the
+exactly matching version) in an active environment and then run:
 
 ```bash
 npm install -g vram-stream
@@ -44,7 +46,8 @@ npm install -g vram-stream
 
 If the wrapper cannot detect a suitable Python interpreter, set
 `VRAM_STREAM_PYTHON` to the Python executable that has the matching package
-installed.
+installed. The Python package also exposes the same CLI as
+`python -m vram_stream`.
 
 ## Verify the memory connection
 
@@ -321,7 +324,8 @@ python -m pytest -q -rs --cov=vram_stream --cov-branch \
 and also fails when the default suite reports a skip. Real-device checks live
 in `hardware_tests/`, outside the default test paths. For a real GPU check,
 install the checkout with its test dependencies and run them with
-`VRAM_STREAM_TEST_CUDA=1`:
+`VRAM_STREAM_TEST_CUDA=1` (the engine hardware test has no env gate of its
+own: it runs whenever torch and a GPU are present and skips otherwise):
 
 ```bash
 VRAM_STREAM_TEST_CUDA=1 python -m pytest -q hardware_tests
@@ -336,7 +340,8 @@ optimizer state.
 `VRAM_STREAM_TEST_TRAINER=1` enables a separate
 comparison of two real Trainer runs using the same initial weights. The
 manual [Trainer validation](https://github.com/Furox-Art/vram-stream/actions/workflows/trainer-validation.yml)
-workflow runs `hardware_tests/` on CPU with a synthetic dataset.
+workflow runs the single `test_real_hugging_face_trainer` test on CPU with a
+synthetic dataset.
 
 To check the full ZeRO-3 path on an NVIDIA machine with CUDA PyTorch,
 Transformers, Accelerate and DeepSpeed installed, launch the dedicated test
@@ -423,6 +428,24 @@ memory usage also depends on arrays held by the caller, the filesystem cache
 and the numerical library. Smaller tiles can increase transfer and compute
 overhead. Floating-point results can vary with dtype, device and tile size.
 
+## Command-line reference
+
+`vram-stream` provides five subcommands (also available as
+`python -m vram_stream`):
+
+- `memory [--device N] [--vram-mib N] [--ram-mib N]` — verify GPU access to a
+  VRAM region and mapped RAM (defaults: device 0, 16 MiB each).
+- `benchmark [--block-mib N] [--blocks N] [--slots N] [--passes N] [--device N]`
+  — compare direct RAM reads with staged VRAM reads (defaults: 16 MiB blocks,
+  2 blocks, 2 slots, 4 passes, device 0).
+- `info` — print the devices available for matrix multiplication.
+- `plan --left ROWS COLS --right ROWS COLS [--dtype float32|float64]
+  [--budget-mib N]` — estimate tile buffers without loading data (defaults:
+  float32, 256 MiB budget).
+- `matmul LEFT RIGHT OUTPUT [--device auto|cpu|cuda|cuda:N] [--overwrite]
+  [--budget-mib N]` — multiply two `.npy` files (defaults: auto device,
+  256 MiB budget; the output must be a different file from both inputs).
+
 ## Release
 
 Both publish workflows trigger on a published GitHub Release and skip
@@ -431,8 +454,17 @@ to PyPI through OIDC Trusted Publishing (environment `pypi`), and
 `.github/workflows/npm-publish.yml` publishes the npm wrapper through OIDC
 (environment `npm`). Neither workflow stores a token. The PyPI job requires
 the release tag to be `v<version>` for the `pyproject.toml` version, and the
-npm job requires `package.json` to carry the same version.
+npm job requires `package.json` to carry the same version and the tag to be
+`v<version>`. Both jobs also require the release commit to be an ancestor of
+`origin/main`.
 
 Release `v0.4.1` is tagged in this repository and published as a GitHub
 Release, and both workflows ran from it. Version 0.4.0 is still published on
 PyPI and npm, but the repository has no tag and no GitHub Release for it.
+
+## License and citation
+
+MIT — see [LICENSE](LICENSE). Cite this software using
+[CITATION.cff](CITATION.cff). See also [CHANGELOG.md](CHANGELOG.md),
+[CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

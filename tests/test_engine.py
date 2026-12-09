@@ -331,4 +331,6 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
     right = np.ones((3, 2), dtype=np.float32)
     with pytest.raises(OutOfMemoryError, match="simulated OOM"):
         matmul(left, right, device="cuda:0", budget_bytes=1024)
-    assert cleared
+    # One cache clear: the first failure is above the minimum tile, the
+    # retry at the minimum tile fails without clearing again.
+    assert cleared == [True]

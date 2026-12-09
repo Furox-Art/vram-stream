@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from .cuda_cache import CacheStats, open_cuda_cache
+from .cuda_workspace import _bounded
 from .engine import DeviceUnavailableError, _cuda_device
 from .planner import _integer
 
@@ -99,7 +100,7 @@ def open_torch_batches(
     """
     batch_rows = _integer(batch_rows, "batch_rows", 1)
     slots = _integer(slots, "slots", 1)
-    device = _integer(device, "device", 0)
+    device = _bounded(device, "device", 0, 2**31 - 1)
     if not isinstance(source, np.ndarray) or not source.ndim or not source.size:
         raise ValueError("source must be a non-empty NumPy array with rows")
     if not source.flags.c_contiguous or source.dtype not in _TORCH_DTYPES:

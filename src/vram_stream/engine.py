@@ -37,19 +37,33 @@ def _cuda_device(device: str):
         return None
     try:
         torch = importlib.import_module("torch")
-    except (ImportError, OSError) as error:
+    except (ImportError, OSError, RuntimeError) as error:
         if device == "auto":
             return None
         raise DeviceUnavailableError(
             "Install a GPU-enabled build of PyTorch."
         ) from error
-    if not torch.cuda.is_available():
+    try:
+        available = torch.cuda.is_available()
+    except RuntimeError as error:
+        if device == "auto":
+            return None
+        raise DeviceUnavailableError(
+            "PyTorch could not probe for a CUDA or ROCm device."
+        ) from error
+    if not available:
         if device == "auto":
             return None
         raise DeviceUnavailableError("PyTorch could not find a CUDA or ROCm device.")
-    index = (
-        int(device.split(":", 1)[1]) if ":" in device else torch.cuda.current_device()
-    )
+    if ":" in device:
+        index_text = device.split(":", 1)[1]
+        # Bound the digit count before int(): Python refuses excessively
+        # long integer literals with its own unhelpful ValueError.
+        if len(index_text) > 10:
+            raise DeviceUnavailableError("GPU index is unavailable.")
+        index = int(index_text)
+    else:
+        index = torch.cuda.current_device()
     if index >= torch.cuda.device_count():
         raise DeviceUnavailableError(f"GPU index {index} is unavailable.")
     return torch, index

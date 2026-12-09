@@ -206,7 +206,8 @@ def test_single_slot_waits_for_prior_dma_and_kernel(async_drivers):
                 if index == 0:
                     with pytest.raises(RuntimeError, match="active read leases"):
                         cache.prefetch(1)
-        assert not seen or seen == [source[:4].tobytes()]
+        cache.synchronize()
+        assert seen == [chunk.tobytes() for chunk in source.reshape(3, 4)]
     assert seen == [chunk.tobytes() for chunk in source.reshape(3, 4)]
 
 

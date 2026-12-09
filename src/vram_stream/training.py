@@ -10,12 +10,19 @@ from .planner import _integer
 def _pytorch():
     try:
         return importlib.import_module("torch")
-    except (ImportError, OSError) as error:
+    except (ImportError, OSError, RuntimeError) as error:
         raise DeviceUnavailableError("install a working build of PyTorch") from error
+
+
+def _require_bool(value, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{label} must be a bool")
+    return value
 
 
 def offload_activations(*, pin_memory: bool = True):
     """Save tensors needed by backward in CPU memory during the forward pass."""
+    _require_bool(pin_memory, "pin_memory")
     return _pytorch().autograd.graph.save_on_cpu(pin_memory=pin_memory)
 
 
@@ -77,6 +84,7 @@ def offload_model(
     Initialize torch.distributed before calling this function. Create the
     optimizer from the wrapped model's parameters after this call.
     """
+    _require_bool(pin_memory, "pin_memory")
     torch = _pytorch()
     try:
         fsdp = importlib.import_module("torch.distributed.fsdp")
@@ -131,6 +139,7 @@ def zero3_cpu_offload_config(
     *, pin_memory: bool = True, bucket_elements: int = 2**23
 ) -> dict:
     """Create a DeepSpeed ZeRO-3 CPU-offload configuration for TrainingArguments."""
+    _require_bool(pin_memory, "pin_memory")
     bucket_elements = _integer(bucket_elements, "bucket_elements", 1)
     return {
         "bf16": {"enabled": "auto"},
@@ -156,10 +165,11 @@ def zero3_cpu_offload_config(
 
 def create_offload_trainer(*args, pin_activations: bool = True, **kwargs):
     """Create a Hugging Face Trainer that offloads saved forward tensors."""
+    _require_bool(pin_activations, "pin_activations")
     torch = _pytorch()
     try:
         from transformers import Trainer
-    except (ImportError, OSError) as error:
+    except (ImportError, OSError, RuntimeError) as error:
         raise DeviceUnavailableError(
             "install Transformers and Accelerate to use Trainer"
         ) from error

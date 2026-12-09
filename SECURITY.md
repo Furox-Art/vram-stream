@@ -11,6 +11,7 @@ not.
 | Version | Supported | Notes |
 | --- | --- | --- |
 | `0.4.1` | Yes | The current release on PyPI and npm, and the version declared in `pyproject.toml` and `package.json`. |
+| `0.4.0` | No | Still published on PyPI and npm, but superseded by `0.4.1`; it has no tag or GitHub Release in this repository. |
 | `0.0.0-stage` on npm | No | A placeholder package that reserves the npm name. Its registry record has no `bin` entry, so it installs no `vram-stream` command. |
 
 `0.4.1` is the current release published to PyPI and npm — apart from the

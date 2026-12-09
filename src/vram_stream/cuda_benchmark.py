@@ -10,7 +10,7 @@ from time import perf_counter
 import numpy as np
 
 from .cuda_cache import _stream, open_cuda_cache
-from .cuda_workspace import CudaWorkspaceError, _allocate
+from .cuda_workspace import CudaWorkspaceError, _allocate, _bounded
 from .planner import MIB, _integer
 
 _WORD_BYTES = np.dtype("uint32").itemsize
@@ -123,7 +123,7 @@ def benchmark_cuda_cache(
     blocks = _integer(blocks, "blocks", 1)
     slots = _integer(slots, "slots", 1)
     passes = _integer(passes, "passes", 1)
-    device = _integer(device, "device", 0)
+    device = _bounded(device, "device", 0, 2**31 - 1)
     if block_bytes % _WORD_BYTES:
         raise ValueError("block_bytes must be a multiple of four")
     if block_bytes * blocks > sys.maxsize:

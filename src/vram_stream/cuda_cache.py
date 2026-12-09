@@ -20,6 +20,9 @@ from .planner import MIB, _integer
 _NON_BLOCKING_STREAM = 1
 _DISABLE_EVENT_TIMING = 2
 _BLOCKING_EVENT_SYNC = 1
+# Each slot also costs two CUDA events and a Python object, none of which
+# the byte budgets charge for; cap the derived count before allocating.
+_MAX_CACHE_SLOTS = 65536
 
 
 def _stream(cuda, cleanup: ExitStack) -> ct.c_void_p:
@@ -250,7 +253,7 @@ def open_cuda_cache(
     ]
     try:
         data = np.frombuffer(source, dtype=np.uint8)
-    except (TypeError, BufferError, ValueError) as error:
+    except (TypeError, BufferError, ValueError, OverflowError) as error:
         raise ValueError("the source must expose a contiguous CPU buffer") from error
     if not data.nbytes:
         raise ValueError("the CUDA cache source must contain data")
@@ -265,6 +268,10 @@ def open_cuda_cache(
         if count < 1:
             raise CudaOutOfMemoryError(
                 f"one {block_bytes}-byte block exceeds the {available}-byte cache budget"
+            )
+        if count > _MAX_CACHE_SLOTS:
+            raise ValueError(
+                f"cache slot count {count} exceeds the {_MAX_CACHE_SLOTS} slot limit"
             )
         retries = 0
         while True:

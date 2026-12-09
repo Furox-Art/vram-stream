@@ -9,6 +9,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tokenize import TokenError
 
 import numpy as np
 from numpy.lib.format import open_memmap, write_array_header_2_0
@@ -80,12 +81,19 @@ def _run_product(args: argparse.Namespace) -> dict:
             f"{destination} already exists. Use --overwrite to replace it."
         )
 
-    left, right = (open_memmap(path, mode="r") for path in (left_path, right_path))
+    try:
+        left, right = (open_memmap(path, mode="r") for path in (left_path, right_path))
+    except (EOFError, SyntaxError, TokenError) as error:
+        # NumPy's header parser raises tokenize errors for truncated
+        # headers; those must surface as a clean CLI error, not a traceback.
+        raise ValueError(f"invalid .npy input: {error}") from error
     if left.dtype != right.dtype:
         raise ValueError("both input files must have the same dtype")
     plan = plan_matmul(
         left.shape, right.shape, dtype=left.dtype, budget_bytes=args.budget_mib * MIB
     )
+    if math.prod(plan.output_shape) > sys.maxsize // left.dtype.itemsize:
+        raise ValueError("output array is too large")
     with TemporaryDirectory(
         prefix=".vram-stream-", dir=destination.parent
     ) as directory:
@@ -117,7 +125,7 @@ def _device_report() -> dict:
         )
     return {
         "default_device": f"cuda:{index}",
-        "gpu_backend": "rocm" if torch.version.hip else "cuda",
+        "gpu_backend": "rocm" if getattr(torch.version, "hip", None) else "cuda",
         "gpus": gpus,
     }
 
@@ -218,8 +226,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             report = _run_product(args)
+        # Serialize inside the handled region: huge planner integers can
+        # exceed Python's int-to-string digit limit at dumps time.
+        rendered = json.dumps(report, indent=2)
     except (MemoryError, OSError, RuntimeError, TypeError, ValueError) as error:
         print(f"vram-stream: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=2))
+    try:
+        print(rendered)
+    except BrokenPipeError:
+        return 1
     return 0

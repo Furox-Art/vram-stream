@@ -4,20 +4,38 @@ from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
+from .cuda_workspace import _bounded
 from .engine import _cuda_device
-from .planner import _integer
+
+_MAX_BATCH_DEPTH = 100
 
 
-def _map_tensors(torch, value, apply):
+def _map_tensors(torch, value, apply, _depth=0, _path=frozenset()):
+    if _depth > _MAX_BATCH_DEPTH:
+        raise ValueError("batch nesting exceeds the supported depth")
     if isinstance(value, torch.Tensor):
         return apply(value)
     if isinstance(value, Mapping):
-        return {key: _map_tensors(torch, item, apply) for key, item in value.items()}
+        if id(value) in _path:
+            raise ValueError("batch nesting contains a cycle")
+        path = _path | {id(value)}
+        return {
+            key: _map_tensors(torch, item, apply, _depth + 1, path)
+            for key, item in value.items()
+        }
     if isinstance(value, tuple):
-        items = tuple(_map_tensors(torch, item, apply) for item in value)
+        if id(value) in _path:
+            raise ValueError("batch nesting contains a cycle")
+        path = _path | {id(value)}
+        items = tuple(
+            _map_tensors(torch, item, apply, _depth + 1, path) for item in value
+        )
         return type(value)(*items) if hasattr(value, "_fields") else items
     if isinstance(value, list):
-        return [_map_tensors(torch, item, apply) for item in value]
+        if id(value) in _path:
+            raise ValueError("batch nesting contains a cycle")
+        path = _path | {id(value)}
+        return [_map_tensors(torch, item, apply, _depth + 1, path) for item in value]
     return value
 
 
@@ -37,7 +55,7 @@ def prefetch_dataloader(loader, *, device: int = 0) -> Iterator[Iterator]:
     is in flight. The context owns the iterator and drains pending copies on
     exit, including when a loop ends early.
     """
-    device = _integer(device, "device", 0)
+    device = _bounded(device, "device", 0, 2**31 - 1)
     torch, _ = _cuda_device(f"cuda:{device}")
     target = torch.device(f"cuda:{device}")
     copy_stream = torch.cuda.Stream(device=target)

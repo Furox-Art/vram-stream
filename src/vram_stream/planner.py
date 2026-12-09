@@ -23,7 +23,7 @@ def _integer(value: int, label: str, minimum: int) -> int:
         raise TypeError(f"{label} must be an integer")
     try:
         number = index(value)
-    except TypeError as error:
+    except (TypeError, OverflowError) as error:
         raise TypeError(f"{label} must be an integer") from error
     if number < minimum:
         raise ValueError(f"{label} must be an integer >= {minimum}")

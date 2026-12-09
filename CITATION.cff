@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "vram-stream"
+abstract: "Stream CUDA workspaces and matrix products between mapped system RAM and GPU VRAM from Python."
+# Keep `version` and `date-released` in lockstep with pyproject.toml
+# [project].version and package.json at release time.
+version: 0.4.1
+date-released: "2026-12-05"
+authors:
+  - family-names: "Furox-Art"
+url: "https://github.com/Furox-Art/vram-stream"
+repository-code: "https://github.com/Furox-Art/vram-stream"
+licence: MIT
+preferred-citation:
+  type: software
+  title: "vram-stream"
+  authors:
+    - family-names: "Furox-Art"
+  year: 2026
+  version: 0.4.1
+  url: "https://github.com/Furox-Art/vram-stream"
