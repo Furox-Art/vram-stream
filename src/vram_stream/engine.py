@@ -10,6 +10,7 @@ from time import perf_counter
 
 import numpy as np
 
+from .cuda_workspace import FREE_VRAM_SHARE_DENOMINATOR, FREE_VRAM_SHARE_NUMERATOR
 from .planner import DEFAULT_BUDGET_BYTES, TilePlan, matrix_dtype, plan_matmul
 
 
@@ -165,7 +166,7 @@ def _cuda_matmul(
     minimum = 3 * left.dtype.itemsize
     with torch.cuda.device(index), torch.inference_mode():
         free, _ = torch.cuda.mem_get_info(index)
-        budget = min(plan.budget_bytes, free * 4 // 5)
+        budget = min(plan.budget_bytes, free * FREE_VRAM_SHARE_NUMERATOR // FREE_VRAM_SHARE_DENOMINATOR)
         if budget < minimum:
             raise RuntimeError(
                 f"GPU {index} has insufficient free memory for three values."

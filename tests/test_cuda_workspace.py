@@ -397,7 +397,8 @@ def test_driver_loads_windows_library(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(ct, "WinDLL", windll, raising=False)
     driver = cuda_workspace._CudaDriver()
-    assert loaded == ["nvcuda.dll"]
+    assert len(loaded) == 1
+    assert loaded[0] == "nvcuda.dll" or loaded[0].endswith(r"System32\nvcuda.dll")
     assert len(driver._calls) == len(cuda_workspace._CUDA_ARGUMENTS)
 
 

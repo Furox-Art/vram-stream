@@ -1,12 +1,14 @@
 """Allocate VRAM and GPU-mapped system RAM in the same CUDA context."""
 
 import ctypes as ct
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_void_p
 from dataclasses import dataclass
 from importlib.resources import files
+from pathlib import Path
 from typing import cast
 
 from .planner import _integer
@@ -14,6 +16,11 @@ from .planner import _integer
 _CAN_MAP_HOST_MEMORY = 19
 _HOST_ALLOC_DEVICE_MAP = 0x02
 _DEVICE_PTR = ct.c_uint64
+
+#: Share of reported free VRAM a budget may claim (4/5), named once so the
+#: engine and cache paths cannot drift apart.
+FREE_VRAM_SHARE_NUMERATOR = 4
+FREE_VRAM_SHARE_DENOMINATOR = 5
 
 _CUDA_ARGUMENTS = {
     "cuInit": (c_uint,),
@@ -75,7 +82,10 @@ class _CudaDriver:
             raise CudaWorkspaceError("CUDA workspaces require a 64-bit Python process")
         try:
             if sys.platform == "win32":
-                library = ct.WinDLL("nvcuda.dll")
+                # Load from System32 by absolute path when present: a bare
+                # DLL name would also resolve through cwd/PATH search order.
+                system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvcuda.dll"
+                library = ct.WinDLL(str(system32)) if system32.is_file() else ct.WinDLL("nvcuda.dll")
             elif sys.platform.startswith("linux"):
                 library = ct.CDLL("libcuda.so.1")
             else:

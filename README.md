@@ -132,6 +132,8 @@ The source can also be a contiguous NumPy memory map.
 
 The cache selects up to `slots` blocks using 80% of the available VRAM reported
 at open time. `vram_budget_bytes` and `pinned_budget_bytes` add explicit caps.
+The derived slot count is capped at 65536; exceeding it raises `ValueError`
+instead of opening the cache.
 If an allocation runs out of memory, it releases the partial allocation and
 retries with fewer slots. Each retry uses the original block size. Inspect
 `cache.slot_count` and `cache.stats.oom_retries` for the result.

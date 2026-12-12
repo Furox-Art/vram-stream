@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         # Serialize inside the handled region: huge planner integers can
         # exceed Python's int-to-string digit limit at dumps time.
         rendered = json.dumps(report, indent=2)
-    except (MemoryError, OSError, RuntimeError, TypeError, ValueError) as error:
+    except (MemoryError, OverflowError, OSError, RuntimeError, TypeError, ValueError) as error:
         print(f"vram-stream: {error}", file=sys.stderr)
         return 1
     try:

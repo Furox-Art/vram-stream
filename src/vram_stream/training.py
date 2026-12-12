@@ -90,7 +90,7 @@ def offload_model(
         fsdp = importlib.import_module("torch.distributed.fsdp")
         offload_policy = fsdp.CPUOffloadPolicy(pin_memory=pin_memory)
         fully_shard = fsdp.fully_shard
-    except (ImportError, AttributeError) as error:
+    except (ImportError, AttributeError, OSError, RuntimeError) as error:
         raise DeviceUnavailableError(
             "install PyTorch with FSDP2 CPUOffloadPolicy"
         ) from error

@@ -10,6 +10,8 @@ from threading import get_ident
 import numpy as np
 
 from .cuda_workspace import (
+    FREE_VRAM_SHARE_DENOMINATOR,
+    FREE_VRAM_SHARE_NUMERATOR,
     CudaOutOfMemoryError,
     CudaWorkspaceError,
     _device_context,
@@ -263,7 +265,7 @@ def open_cuda_cache(
     with _device_context(device) as (cuda, ordinal), ExitStack() as cleanup:
         free, total = ct.c_size_t(), ct.c_size_t()
         cuda.call("cuMemGetInfo_v2", ct.byref(free), ct.byref(total))
-        available = min([free.value * 4 // 5, *budgets])
+        available = min([free.value * FREE_VRAM_SHARE_NUMERATOR // FREE_VRAM_SHARE_DENOMINATOR, *budgets])
         count = min(slots, blocks, available // block_bytes)
         if count < 1:
             raise CudaOutOfMemoryError(

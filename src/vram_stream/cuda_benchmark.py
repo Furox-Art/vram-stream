@@ -129,6 +129,8 @@ def benchmark_cuda_cache(
     if block_bytes * blocks > sys.maxsize:
         raise ValueError("benchmark source is too large")
     words = block_bytes // _WORD_BYTES
+    if words * blocks > np.iinfo(np.uint32).max:
+        raise ValueError("benchmark source exceeds the uint32 word-count limit")
     source = np.arange(words * blocks, dtype=np.uint32)
 
     mapped_seconds, mapped = _mapped_sum(source, block_bytes, blocks, passes, device)
