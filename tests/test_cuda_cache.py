@@ -420,6 +420,11 @@ def test_benchmark_rejects_oversized_sources():
         benchmark_cuda_cache(block_bytes=2**62, blocks=4)
 
 
+def test_benchmark_rejects_word_count_above_uint32_limit():
+    with pytest.raises(ValueError, match="uint32 word-count limit"):
+        benchmark_cuda_cache(block_bytes=4, blocks=2**32)
+
+
 def test_benchmark_rejects_mismatched_results(monkeypatch):
     wrong = np.zeros(4, dtype=np.uint32)
     monkeypatch.setattr(cuda_benchmark, "_mapped_sum", lambda *args: (0.0, wrong))
