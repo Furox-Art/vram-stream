@@ -135,6 +135,7 @@ def _numpy_matmul(
                     np.matmul(left[rows, inner], right[inner, columns], out=dest)
                     first = False
                 else:
+                    assert buffer is not None
                     product = buffer[: dest.shape[0], : dest.shape[1]]
                     np.matmul(left[rows, inner], right[inner, columns], out=product)
                     np.add(dest, product, out=dest)
