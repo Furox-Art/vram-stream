@@ -113,15 +113,31 @@ def _blocks(length: int, width: int):
 def _numpy_matmul(
     left: np.ndarray, right: np.ndarray, out: np.ndarray, plan: TilePlan
 ) -> None:
-    buffer = np.empty((plan.tile_rows, plan.tile_columns), dtype=left.dtype)
+    if left.shape[1] == 0:
+        out.fill(0)
+        return
+    inner_blocks = list(_blocks(left.shape[1], plan.tile_inner))
+    # The first inner product writes straight into the destination tile;
+    # later blocks accumulate through a scratch buffer. This avoids a
+    # fill(0) pass over every output tile and the scratch allocation
+    # whenever the inner dimension fits in a single block.
+    buffer = (
+        None
+        if len(inner_blocks) <= 1
+        else np.empty((plan.tile_rows, plan.tile_columns), dtype=left.dtype)
+    )
     for rows in _blocks(out.shape[0], plan.tile_rows):
         for columns in _blocks(out.shape[1], plan.tile_columns):
             dest = out[rows, columns]
-            dest.fill(0)
-            product = buffer[: dest.shape[0], : dest.shape[1]]
-            for inner in _blocks(left.shape[1], plan.tile_inner):
-                np.matmul(left[rows, inner], right[inner, columns], out=product)
-                np.add(dest, product, out=dest)
+            first = True
+            for inner in inner_blocks:
+                if first:
+                    np.matmul(left[rows, inner], right[inner, columns], out=dest)
+                    first = False
+                else:
+                    product = buffer[: dest.shape[0], : dest.shape[1]]
+                    np.matmul(left[rows, inner], right[inner, columns], out=product)
+                    np.add(dest, product, out=dest)
 
 
 def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
@@ -130,12 +146,21 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
         (plan.tile_inner, plan.tile_columns),
         (plan.tile_rows, plan.tile_columns),
     )
-    # Staging buffers accept strided or read-only input arrays.
+
+    # Staging buffers accept strided or read-only input arrays. Prefer
+    # page-locked (pinned) host memory: host<->device copies then run over
+    # DMA and can be issued non-blocking instead of staging pageable memory
+    # through a driver bounce buffer. Fall back to pageable NumPy buffers
+    # when pinning is unavailable for any reason.
+    def _host_buffer(shape):
+        try:
+            return torch.empty(shape, dtype=left.dtype, pin_memory=True)
+        except (RuntimeError, TypeError, AttributeError):
+            return torch.from_numpy(np.empty(shape, dtype=left.dtype))
+
+    cpu_left, cpu_right, cpu_result = (_host_buffer(shape) for shape in shapes)
     host_left, host_right, host_result = (
-        np.empty(shape, dtype=left.dtype) for shape in shapes
-    )
-    cpu_left, cpu_right, cpu_result = (
-        torch.from_numpy(buffer) for buffer in (host_left, host_right, host_result)
+        tensor.numpy() for tensor in (cpu_left, cpu_right, cpu_result)
     )
     gpu_left, gpu_right, gpu_result = (
         torch.empty(shape, device=device, dtype=cpu_left.dtype) for shape in shapes
@@ -152,11 +177,14 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
                 b = (slice(inner_count), slice(column_count))
                 np.copyto(host_left[a], left[rows, inner])
                 np.copyto(host_right[b], right[inner, columns])
-                gpu_left[a].copy_(cpu_left[a])
-                gpu_right[b].copy_(cpu_right[b])
+                gpu_left[a].copy_(cpu_left[a], non_blocking=True)
+                gpu_right[b].copy_(cpu_right[b], non_blocking=True)
                 result_tile.addmm_(gpu_left[a], gpu_right[b])
             result = (slice(row_count), slice(column_count))
-            cpu_result[result].copy_(result_tile)
+            cpu_result[result].copy_(result_tile, non_blocking=True)
+            # The D2H copy is queued async on pinned memory; wait for it
+            # before the host reads the staging buffer back.
+            torch.cuda.synchronize(device)
             np.copyto(out[rows, columns], host_result[result])
 
 
@@ -166,7 +194,10 @@ def _cuda_matmul(
     minimum = 3 * left.dtype.itemsize
     with torch.cuda.device(index), torch.inference_mode():
         free, _ = torch.cuda.mem_get_info(index)
-        budget = min(plan.budget_bytes, free * FREE_VRAM_SHARE_NUMERATOR // FREE_VRAM_SHARE_DENOMINATOR)
+        budget = min(
+            plan.budget_bytes,
+            free * FREE_VRAM_SHARE_NUMERATOR // FREE_VRAM_SHARE_DENOMINATOR,
+        )
         if budget < minimum:
             raise RuntimeError(
                 f"GPU {index} has insufficient free memory for three values."

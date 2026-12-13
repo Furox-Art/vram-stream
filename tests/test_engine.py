@@ -97,8 +97,11 @@ class FakeTensor:
     def __getitem__(self, key):
         return FakeTensor(self.array[key])
 
-    def copy_(self, source):
+    def copy_(self, source, *, non_blocking=False):
         np.copyto(self.array, source.array)
+
+    def numpy(self):
+        return self.array
 
     def zero_(self):
         self.array.fill(0)
@@ -114,7 +117,9 @@ def test_gpu_blocks_and_allocator_retry(monkeypatch):
     allocations = []
     cleared = []
 
-    def empty(shape, *, device, dtype):
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        if pin_memory:
+            return FakeTensor(np.empty(shape, dtype=dtype))
         assert device == ("cuda", 1)
         if len(allocations) == 1 and not cleared:
             raise OutOfMemoryError("simulated OOM")
@@ -129,6 +134,7 @@ def test_gpu_blocks_and_allocator_retry(monkeypatch):
         mem_get_info=lambda _: (500, 1000),
         OutOfMemoryError=OutOfMemoryError,
         empty_cache=lambda: cleared.append(True),
+        synchronize=lambda *args, **kwargs: None,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -306,7 +312,9 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
 
     cleared = []
 
-    def empty(shape, *, device, dtype):
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        if pin_memory:
+            return FakeTensor(np.empty(shape, dtype=dtype))
         raise OutOfMemoryError("simulated OOM")
 
     cuda = SimpleNamespace(
@@ -316,6 +324,7 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
         mem_get_info=lambda _: (4096, 8192),
         OutOfMemoryError=OutOfMemoryError,
         empty_cache=lambda: cleared.append(True),
+        synchronize=lambda *args, **kwargs: None,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -334,3 +343,58 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
     # One cache clear: the first failure is above the minimum tile, the
     # retry at the minimum tile fails without clearing again.
     assert cleared == [True]
+
+
+def test_gpu_pinned_staging_falls_back_to_pageable(monkeypatch):
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        if pin_memory:
+            raise RuntimeError("pinning unavailable")
+        return FakeTensor(np.empty(shape, dtype=dtype))
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (10**9, 10**9),
+        OutOfMemoryError=OutOfMemoryError,
+        empty_cache=lambda: None,
+        synchronize=lambda *args, **kwargs: None,
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=FakeTensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    rng = np.random.default_rng(3)
+    left = rng.normal(size=(5, 7))
+    right = rng.normal(size=(7, 4))
+    result = matmul(left, right, device="cuda:0", budget_bytes=4096)
+    assert result.device == "cuda:0"
+    np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
+
+
+def test_matmul_zero_inner_dimension_yields_zeros() -> None:
+    left = np.empty((2, 0), dtype=np.float32)
+    right = np.empty((0, 3), dtype=np.float32)
+    result = matmul(left, right, device="cpu", budget_bytes=1024)
+    np.testing.assert_array_equal(result.output, np.zeros((2, 3), dtype=np.float32))
+
+
+def test_numpy_matmul_zero_inner_dimension_fills_zero() -> None:
+    # The public matmul() shortcut handles empty output plans itself; the
+    # tiled kernel must still zero its destination when called directly
+    # with an empty inner dimension.
+    left = np.empty((2, 0), dtype=np.float32)
+    right = np.empty((0, 3), dtype=np.float32)
+    out = np.full((2, 3), 7.0, dtype=np.float32)
+    plan = engine.plan_matmul((2, 0), (0, 3), dtype=np.float32, budget_bytes=1024)
+    engine._numpy_matmul(left, right, out, plan)
+    np.testing.assert_array_equal(out, np.zeros((2, 3), dtype=np.float32))
