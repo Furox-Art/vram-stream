@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -178,10 +179,25 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
                 inner_count = inner.stop - inner.start
                 a = (slice(row_count), slice(inner_count))
                 b = (slice(inner_count), slice(column_count))
-                np.copyto(host_left[a], left[rows, inner])
-                np.copyto(host_right[b], right[inner, columns])
-                gpu_left[a].copy_(cpu_left[a])
-                gpu_right[b].copy_(cpu_right[b])
+                a_tile = left[rows, inner]
+                if a_tile.flags.c_contiguous:
+                    # Zero-copy host view: the H2D copy below reads the
+                    # caller's buffer directly, skipping the RAM->RAM
+                    # staging copy. Read-only inputs warn in from_numpy.
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        gpu_left[a].copy_(torch.from_numpy(a_tile))
+                else:
+                    np.copyto(host_left[a], a_tile)
+                    gpu_left[a].copy_(cpu_left[a])
+                b_tile = right[inner, columns]
+                if b_tile.flags.c_contiguous:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        gpu_right[b].copy_(torch.from_numpy(b_tile))
+                else:
+                    np.copyto(host_right[b], b_tile)
+                    gpu_right[b].copy_(cpu_right[b])
                 result_tile.addmm_(gpu_left[a], gpu_right[b])
             result = (slice(row_count), slice(column_count))
             cpu_result[result].copy_(result_tile)
