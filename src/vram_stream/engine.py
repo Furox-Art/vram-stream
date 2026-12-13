@@ -149,10 +149,12 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
     )
 
     # Staging buffers accept strided or read-only input arrays. Prefer
-    # page-locked (pinned) host memory: host<->device copies then run over
-    # DMA and can be issued non-blocking instead of staging pageable memory
-    # through a driver bounce buffer. Fall back to pageable NumPy buffers
-    # when pinning is unavailable for any reason.
+    # page-locked (pinned) host memory: DMA copies then avoid the driver
+    # bounce-buffer staging pageable memory needs. Copies stay synchronous
+    # on purpose: the staging buffers are reused every inner tile, and an
+    # async (non_blocking) H2D read of a pinned buffer would race the next
+    # CPU-side copyto that overwrites it. Fall back to pageable NumPy
+    # buffers when pinning is unavailable for any reason.
     def _host_buffer(shape):
         try:
             return torch.empty(shape, dtype=left.dtype, pin_memory=True)
@@ -178,14 +180,11 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
                 b = (slice(inner_count), slice(column_count))
                 np.copyto(host_left[a], left[rows, inner])
                 np.copyto(host_right[b], right[inner, columns])
-                gpu_left[a].copy_(cpu_left[a], non_blocking=True)
-                gpu_right[b].copy_(cpu_right[b], non_blocking=True)
+                gpu_left[a].copy_(cpu_left[a])
+                gpu_right[b].copy_(cpu_right[b])
                 result_tile.addmm_(gpu_left[a], gpu_right[b])
             result = (slice(row_count), slice(column_count))
-            cpu_result[result].copy_(result_tile, non_blocking=True)
-            # The D2H copy is queued async on pinned memory; wait for it
-            # before the host reads the staging buffer back.
-            torch.cuda.synchronize(device)
+            cpu_result[result].copy_(result_tile)
             np.copyto(out[rows, columns], host_result[result])
 
 
