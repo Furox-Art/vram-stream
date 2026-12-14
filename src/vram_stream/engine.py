@@ -169,39 +169,37 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
     gpu_left, gpu_right, gpu_result = (
         torch.empty(shape, device=device, dtype=cpu_left.dtype) for shape in shapes
     )
-    for rows in _blocks(out.shape[0], plan.tile_rows):
-        for columns in _blocks(out.shape[1], plan.tile_columns):
-            row_count = rows.stop - rows.start
-            column_count = columns.stop - columns.start
-            result_tile = gpu_result[:row_count, :column_count]
-            result_tile.zero_()
-            for inner in _blocks(left.shape[1], plan.tile_inner):
-                inner_count = inner.stop - inner.start
-                a = (slice(row_count), slice(inner_count))
-                b = (slice(inner_count), slice(column_count))
-                a_tile = left[rows, inner]
-                if a_tile.flags.c_contiguous:
-                    # Zero-copy host view: the H2D copy below reads the
-                    # caller's buffer directly, skipping the RAM->RAM
-                    # staging copy. Read-only inputs warn in from_numpy.
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", UserWarning)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        for rows in _blocks(out.shape[0], plan.tile_rows):
+            for columns in _blocks(out.shape[1], plan.tile_columns):
+                row_count = rows.stop - rows.start
+                column_count = columns.stop - columns.start
+                result_tile = gpu_result[:row_count, :column_count]
+                result_tile.zero_()
+                for inner in _blocks(left.shape[1], plan.tile_inner):
+                    inner_count = inner.stop - inner.start
+                    a = (slice(row_count), slice(inner_count))
+                    b = (slice(inner_count), slice(column_count))
+                    a_tile = left[rows, inner]
+                    if a_tile.flags.c_contiguous:
+                        # Zero-copy host view: the H2D copy below reads the
+                        # caller's buffer directly, skipping the RAM->RAM
+                        # staging copy. Read-only inputs warn in from_numpy.
                         gpu_left[a].copy_(torch.from_numpy(a_tile))
-                else:
-                    np.copyto(host_left[a], a_tile)
-                    gpu_left[a].copy_(cpu_left[a])
-                b_tile = right[inner, columns]
-                if b_tile.flags.c_contiguous:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", UserWarning)
+                    else:
+                        np.copyto(host_left[a], a_tile)
+                        gpu_left[a].copy_(cpu_left[a])
+                    b_tile = right[inner, columns]
+                    if b_tile.flags.c_contiguous:
                         gpu_right[b].copy_(torch.from_numpy(b_tile))
-                else:
-                    np.copyto(host_right[b], b_tile)
-                    gpu_right[b].copy_(cpu_right[b])
-                result_tile.addmm_(gpu_left[a], gpu_right[b])
-            result = (slice(row_count), slice(column_count))
-            cpu_result[result].copy_(result_tile)
-            np.copyto(out[rows, columns], host_result[result])
+                    else:
+                        np.copyto(host_right[b], b_tile)
+                        gpu_right[b].copy_(cpu_right[b])
+                    result_tile.addmm_(gpu_left[a], gpu_right[b])
+                result = (slice(row_count), slice(column_count))
+                cpu_result[result].copy_(result_tile)
+                np.copyto(out[rows, columns], host_result[result])
 
 
 def _cuda_matmul(
