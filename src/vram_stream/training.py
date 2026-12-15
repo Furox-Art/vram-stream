@@ -136,24 +136,38 @@ def offload_model(
 
 
 def zero3_cpu_offload_config(
-    *, pin_memory: bool = True, bucket_elements: int = 2**23
+    *, pin_memory: bool = True, bucket_elements: int = 2**23,
+    param_persistence_threshold: int | None = None,
 ) -> dict:
-    """Create a DeepSpeed ZeRO-3 CPU-offload configuration for TrainingArguments."""
+    """Create a DeepSpeed ZeRO-3 CPU-offload configuration for TrainingArguments.
+
+    ``param_persistence_threshold`` (in elements) keeps parameters at or
+    below that size resident on the GPU between steps instead of
+    re-transferring them every step; ``None`` leaves DeepSpeed's default.
+    Larger values trade VRAM for fewer CPU<->GPU transfers of small
+    parameters, which is usually the latency-bound part of offloaded
+    training.
+    """
     _require_bool(pin_memory, "pin_memory")
     bucket_elements = _integer(bucket_elements, "bucket_elements", 1)
+    zero_optimization = {
+        "stage": 3,
+        "offload_param": {"device": "cpu", "pin_memory": pin_memory},
+        "offload_optimizer": {"device": "cpu", "pin_memory": pin_memory},
+        "overlap_comm": True,
+        "contiguous_gradients": True,
+        "reduce_bucket_size": bucket_elements,
+        "stage3_prefetch_bucket_size": bucket_elements,
+        "stage3_gather_16bit_weights_on_model_save": True,
+    }
+    if param_persistence_threshold is not None:
+        zero_optimization["stage3_param_persistence_threshold"] = _integer(
+            param_persistence_threshold, "param_persistence_threshold", 0
+        )
     return {
         "bf16": {"enabled": "auto"},
         "fp16": {"enabled": "auto"},
-        "zero_optimization": {
-            "stage": 3,
-            "offload_param": {"device": "cpu", "pin_memory": pin_memory},
-            "offload_optimizer": {"device": "cpu", "pin_memory": pin_memory},
-            "overlap_comm": True,
-            "contiguous_gradients": True,
-            "reduce_bucket_size": bucket_elements,
-            "stage3_prefetch_bucket_size": bucket_elements,
-            "stage3_gather_16bit_weights_on_model_save": True,
-        },
+        "zero_optimization": zero_optimization,
         "zero_allow_untested_optimizer": True,
         "zero_force_ds_cpu_optimizer": False,
         "gradient_clipping": "auto",

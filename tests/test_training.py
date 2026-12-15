@@ -24,9 +24,14 @@ def test_zero3_profile_offloads_model_and_optimizer():
         == {"device": "cpu", "pin_memory": False}
     )
     assert zero["stage3_prefetch_bucket_size"] == 4096
+    assert "stage3_param_persistence_threshold" not in zero
     assert config["gradient_accumulation_steps"] == "auto"
     with pytest.raises(ValueError, match="bucket_elements"):
         zero3_cpu_offload_config(bucket_elements=0)
+    persistent = zero3_cpu_offload_config(param_persistence_threshold=0)
+    assert persistent["zero_optimization"]["stage3_param_persistence_threshold"] == 0
+    with pytest.raises(ValueError, match="param_persistence_threshold"):
+        zero3_cpu_offload_config(param_persistence_threshold=-1)
 
 
 def test_fsdp_wraps_children_before_root(monkeypatch):
