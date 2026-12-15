@@ -26,7 +26,7 @@ jobs:
       - name: Install CPU PyTorch
         run: python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
       - name: Install checkout and Trainer dependencies
-        run: python -m pip install ".[test]" "transformers==4.57.3" "accelerate==1.12.0"
+        run: python -m pip install -r constraints.txt
       - name: Compare real Trainer runs
         shell: bash
         run: |

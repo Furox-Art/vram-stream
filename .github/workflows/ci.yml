@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install checked-out source
-        run: python -m pip install ".[test]"
+        run: python -m pip install -r constraints.txt && python -m pip install --no-deps ".[test]"
       - name: Test
         shell: bash
         run: |
@@ -59,7 +59,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install checked-out source and analysis tools
-        run: python -m pip install ".[test]" "ruff==0.15.1" "mypy==1.19.0"
+        run: python -m pip install -r constraints.txt
       - name: Lint
         run: ruff check --no-cache src tests hardware_tests
       - name: Type-check
