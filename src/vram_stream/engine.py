@@ -151,10 +151,7 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
 
     # Staging buffers accept strided or read-only input arrays. Prefer
     # page-locked (pinned) host memory: DMA copies then avoid the driver
-    # bounce-buffer staging pageable memory needs. Copies stay synchronous
-    # on purpose: the staging buffers are reused every inner tile, and an
-    # async (non_blocking) H2D read of a pinned buffer would race the next
-    # CPU-side copyto that overwrites it. Fall back to pageable NumPy
+    # bounce-buffer staging pageable memory needs. Fall back to pageable NumPy
     # buffers when pinning is unavailable for any reason.
     def _host_buffer(shape):
         try:
@@ -162,6 +159,41 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
         except (RuntimeError, TypeError, AttributeError):
             return torch.from_numpy(np.empty(shape, dtype=left.dtype))
 
+    itemsize = left.dtype.itemsize
+    slot_bytes = (plan.tile_rows * plan.tile_inner + plan.tile_inner * plan.tile_columns) * itemsize
+    use_pipeline = plan.tile_bytes + slot_bytes <= plan.budget_bytes
+    load_stream = compute_stream = None
+    loaded_events: list = []
+    if use_pipeline:
+        try:
+            load_stream = torch.cuda.Stream(device=device)
+            compute_stream = torch.cuda.Stream(device=device)
+            loaded_events = [torch.cuda.Event() for _ in range(2)]
+        except (RuntimeError, TypeError, AttributeError):
+            load_stream = compute_stream = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        if load_stream is None:
+            _torch_matmul_sequential(
+                torch, device, left, right, out, plan, shapes, _host_buffer
+            )
+            return
+        _torch_matmul_pipelined(
+            torch,
+            device,
+            left,
+            right,
+            out,
+            plan,
+            shapes,
+            _host_buffer,
+            load_stream,
+            compute_stream,
+            loaded_events,
+        )
+
+
+def _torch_matmul_sequential(torch, device, left, right, out, plan, shapes, _host_buffer) -> None:
     cpu_left, cpu_right, cpu_result = (_host_buffer(shape) for shape in shapes)
     host_left, host_right, host_result = (
         tensor.numpy() for tensor in (cpu_left, cpu_right, cpu_result)
@@ -200,6 +232,88 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
                 result = (slice(row_count), slice(column_count))
                 cpu_result[result].copy_(result_tile)
                 np.copyto(out[rows, columns], host_result[result])
+
+
+def _torch_matmul_pipelined(
+    torch, device, left, right, out, plan, shapes, _host_buffer,
+    load_stream, compute_stream, loaded_events,
+) -> None:
+    """Double-buffered pipeline: H2D of the next inner tile overlaps the
+    addmm of the current one on separate streams. Host staging slots are
+    guarded by their load events so a slot is never overwritten while its
+    DMA copy is still reading it."""
+    cpu_lefts = [_host_buffer(shapes[0]) for _ in range(2)]
+    cpu_rights = [_host_buffer(shapes[1]) for _ in range(2)]
+    cpu_result = _host_buffer(shapes[2])
+    host_lefts = [tensor.numpy() for tensor in cpu_lefts]
+    host_rights = [tensor.numpy() for tensor in cpu_rights]
+    host_result = cpu_result.numpy()
+    gpu_lefts = [
+        torch.empty(shapes[0], device=device, dtype=cpu_lefts[0].dtype)
+        for _ in range(2)
+    ]
+    gpu_rights = [
+        torch.empty(shapes[1], device=device, dtype=cpu_rights[0].dtype)
+        for _ in range(2)
+    ]
+    gpu_result = torch.empty(shapes[2], device=device, dtype=cpu_lefts[0].dtype)
+    done_event = torch.cuda.Event()
+    slot_used = [False, False]
+
+    def load_tile(slot: int, rows, columns, inner) -> None:
+        row_count = rows.stop - rows.start
+        column_count = columns.stop - columns.start
+        inner_count = inner.stop - inner.start
+        a = (slice(row_count), slice(inner_count))
+        b = (slice(inner_count), slice(column_count))
+        if slot_used[slot]:
+            loaded_events[slot].synchronize()
+        with torch.cuda.stream(load_stream):
+            a_tile = left[rows, inner]
+            if a_tile.flags.c_contiguous:
+                gpu_lefts[slot][a].copy_(
+                    torch.from_numpy(a_tile), non_blocking=True
+                )
+            else:
+                np.copyto(host_lefts[slot][a], a_tile)
+                gpu_lefts[slot][a].copy_(cpu_lefts[slot][a], non_blocking=True)
+            b_tile = right[inner, columns]
+            if b_tile.flags.c_contiguous:
+                gpu_rights[slot][b].copy_(
+                    torch.from_numpy(b_tile), non_blocking=True
+                )
+            else:
+                np.copyto(host_rights[slot][b], b_tile)
+                gpu_rights[slot][b].copy_(cpu_rights[slot][b], non_blocking=True)
+        loaded_events[slot].record(load_stream)
+        slot_used[slot] = True
+
+    for rows in _blocks(out.shape[0], plan.tile_rows):
+        for columns in _blocks(out.shape[1], plan.tile_columns):
+            row_count = rows.stop - rows.start
+            column_count = columns.stop - columns.start
+            result_tile = gpu_result[:row_count, :column_count]
+            with torch.cuda.stream(compute_stream):
+                result_tile.zero_()
+            inners = list(_blocks(left.shape[1], plan.tile_inner))
+            if inners:
+                load_tile(0, rows, columns, inners[0])
+            for index, inner in enumerate(inners):
+                slot = index % 2
+                if index + 1 < len(inners):
+                    load_tile(1 - slot, rows, columns, inners[index + 1])
+                inner_count = inner.stop - inner.start
+                a = (slice(row_count), slice(inner_count))
+                b = (slice(inner_count), slice(column_count))
+                compute_stream.wait_event(loaded_events[slot])
+                with torch.cuda.stream(compute_stream):
+                    result_tile.addmm_(gpu_lefts[slot][a], gpu_rights[slot][b])
+            result = (slice(row_count), slice(column_count))
+            with torch.cuda.stream(compute_stream):
+                cpu_result[result].copy_(result_tile, non_blocking=True)
+            done_event.record(compute_stream)
+            done_event.synchronize()
+            np.copyto(out[rows, columns], host_result[result])
 
 
 def _cuda_matmul(
