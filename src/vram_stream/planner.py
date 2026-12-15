@@ -13,9 +13,19 @@ DEFAULT_BUDGET_BYTES = 256 * MIB
 
 def matrix_dtype(dtype: DTypeLike) -> np.dtype:
     result = np.dtype(dtype)
-    if result not in (np.dtype("float32"), np.dtype("float64")):
-        raise ValueError("matrices must use native-endian float32 or float64")
+    if result not in (np.dtype("float16"), np.dtype("float32"), np.dtype("float64")):
+        raise ValueError("matrices must use native-endian float16, float32 or float64")
     return result
+
+
+def result_itemsize(dtype: DTypeLike) -> int:
+    """Element size of the accumulation buffer for a matrix dtype.
+
+    float16 inputs accumulate in float32 (tensor-core friendly, and the
+    fp16 result would overflow the accumulation range); other dtypes
+    accumulate in their own precision.
+    """
+    return 4 if np.dtype(dtype) == np.dtype("float16") else np.dtype(dtype).itemsize
 
 
 def _integer(value: int, label: str, minimum: int) -> int:
@@ -73,7 +83,7 @@ def plan_matmul(
     budget = _integer(budget_bytes, "budget_bytes", 1)
 
     def size(r: int, c: int, k: int) -> int:
-        return (r * k + k * c + r * c) * scalar.itemsize
+        return (r * k + k * c) * scalar.itemsize + r * c * result_itemsize(scalar)
 
     full = size(rows, columns, inner)
     if min(rows, columns, inner) == 0:

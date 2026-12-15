@@ -50,6 +50,55 @@ def test_cpu_blocks_accept_strided_read_only_inputs(dtype):
     np.testing.assert_allclose(result.output, left @ right, rtol=1e-5, atol=1e-6)
 
 
+def test_float16_cpu_and_plan_accounting():
+    plan = plan_matmul((4, 6), (6, 3), dtype="float16", budget_bytes=4096)
+    assert plan.tile_bytes == (24 + 18) * 2 + 12 * 4
+    rng = np.random.default_rng(5)
+    left = (rng.normal(size=(9, 11)) * 0.1).astype(np.float16)
+    right = (rng.normal(size=(11, 7)) * 0.1).astype(np.float16)
+    result = matmul(left, right, device="cpu", budget_bytes=256)
+    assert result.output.dtype == np.float16
+    expected = left.astype(np.float32) @ right.astype(np.float32)
+    np.testing.assert_allclose(
+        result.output.astype(np.float32), expected, rtol=2e-2, atol=5e-3
+    )
+
+
+def test_gpu_float16_blocks_accumulate_in_float32(monkeypatch):
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        return FakeTensor(np.empty(shape, dtype=dtype))
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 2,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (10**9, 10**9),
+        OutOfMemoryError=RuntimeError,
+        empty_cache=lambda: None,
+        synchronize=lambda *args, **kwargs: None,
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=FakeTensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    rng = np.random.default_rng(6)
+    left = (rng.normal(size=(13, 17)) * 0.1).astype(np.float16)
+    right = (rng.normal(size=(17, 9)) * 0.1).astype(np.float16)
+    result = matmul(left, right, device="cuda:1", budget_bytes=4096)
+    assert result.device == "cuda:1"
+    assert result.output.dtype == np.float16
+    expected = left.astype(np.float32) @ right.astype(np.float32)
+    np.testing.assert_allclose(
+        result.output.astype(np.float32), expected, rtol=2e-2, atol=5e-3
+    )
+
+
 @pytest.mark.parametrize(
     "shapes", [((3, 0), (0, 4)), ((0, 2), (2, 4)), ((3, 2), (2, 0))]
 )
@@ -108,6 +157,13 @@ class FakeTensor:
 
     def addmm_(self, left, right):
         self.array += left.array @ right.array
+
+    def __matmul__(self, other):
+        return FakeTensor(self.array @ other.array)
+
+    def add_(self, other):
+        self.array += other.array
+        return self
 
 
 def test_gpu_blocks_and_allocator_retry(monkeypatch):

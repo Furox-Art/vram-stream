@@ -411,7 +411,8 @@ print(result.device, result.plan.tile_bytes)
 ```
 
 The inputs must be two-dimensional arrays with the same native-endian
-`float32` or `float64` dtype. Pass an independent, writable contiguous array
+`float16`, `float32` or `float64` dtype (float16 accumulates in float32
+on the GPU). Pass an independent, writable contiguous array
 or memory map as `out` to provide the destination. An exception can leave a
 partially written `out` array.
 
@@ -441,7 +442,7 @@ overhead. Floating-point results can vary with dtype, device and tile size.
   — compare direct RAM reads with staged VRAM reads (defaults: 16 MiB blocks,
   2 blocks, 2 slots, 4 passes, device 0).
 - `info` — print the devices available for matrix multiplication.
-- `plan --left ROWS COLS --right ROWS COLS [--dtype float32|float64]
+- `plan --left ROWS COLS --right ROWS COLS [--dtype float16|float32|float64]
   [--budget-mib N]` — estimate tile buffers without loading data (defaults:
   float32, 256 MiB budget).
 - `matmul LEFT RIGHT OUTPUT [--device auto|cpu|cuda|cuda:N] [--overwrite]

@@ -174,7 +174,7 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--right", nargs=2, required=True, type=int, metavar=("ROWS", "COLS")
     )
-    plan.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    plan.add_argument("--dtype", choices=("float16", "float32", "float64"), default="float32")
     run = commands.add_parser(
         "matmul", help="Multiply two .npy files and write another .npy file."
     )

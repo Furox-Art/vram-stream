@@ -12,7 +12,7 @@ from time import perf_counter
 import numpy as np
 
 from .cuda_workspace import FREE_VRAM_SHARE_DENOMINATOR, FREE_VRAM_SHARE_NUMERATOR
-from .planner import DEFAULT_BUDGET_BYTES, TilePlan, matrix_dtype, plan_matmul
+from .planner import DEFAULT_BUDGET_BYTES, TilePlan, matrix_dtype, plan_matmul, result_itemsize
 
 
 class DeviceUnavailableError(RuntimeError):
@@ -156,18 +156,27 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
     # async (non_blocking) H2D read of a pinned buffer would race the next
     # CPU-side copyto that overwrites it. Fall back to pageable NumPy
     # buffers when pinning is unavailable for any reason.
-    def _host_buffer(shape):
+    def _host_buffer(shape, dtype=None):
+        buffer_dtype = left.dtype if dtype is None else dtype
         try:
-            return torch.empty(shape, dtype=left.dtype, pin_memory=True)
+            return torch.empty(shape, dtype=buffer_dtype, pin_memory=True)
         except (RuntimeError, TypeError, AttributeError):
-            return torch.from_numpy(np.empty(shape, dtype=left.dtype))
+            return torch.from_numpy(np.empty(shape, dtype=buffer_dtype))
 
-    cpu_left, cpu_right, cpu_result = (_host_buffer(shape) for shape in shapes)
+    # float16 inputs accumulate in float32 so tensor-core tiles stay
+    # accurate; the fp32 result is cast back to the input dtype on copy-out.
+    accumulate_fp32 = left.dtype == np.dtype("float16")
+    result_dtype = np.dtype("float32") if accumulate_fp32 else left.dtype
+    cpu_left, cpu_right = (_host_buffer(shape) for shape in shapes[:2])
+    cpu_result = _host_buffer(shapes[2], result_dtype)
     host_left, host_right, host_result = (
         tensor.numpy() for tensor in (cpu_left, cpu_right, cpu_result)
     )
-    gpu_left, gpu_right, gpu_result = (
-        torch.empty(shape, device=device, dtype=cpu_left.dtype) for shape in shapes
+    gpu_left, gpu_right = (
+        torch.empty(shape, device=device, dtype=cpu_left.dtype) for shape in shapes[:2]
+    )
+    gpu_result = torch.empty(
+        shapes[2], device=device, dtype=cpu_result.dtype
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
@@ -196,7 +205,10 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
                     else:
                         np.copyto(host_right[b], b_tile)
                         gpu_right[b].copy_(cpu_right[b])
-                    result_tile.addmm_(gpu_left[a], gpu_right[b])
+                    if accumulate_fp32:
+                        result_tile.add_(gpu_left[a] @ gpu_right[b])
+                    else:
+                        result_tile.addmm_(gpu_left[a], gpu_right[b])
                 result = (slice(row_count), slice(column_count))
                 cpu_result[result].copy_(result_tile)
                 np.copyto(out[rows, columns], host_result[result])
@@ -205,7 +217,7 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
 def _cuda_matmul(
     torch, index, left, right, out, plan: TilePlan
 ) -> tuple[TilePlan, int]:
-    minimum = 3 * left.dtype.itemsize
+    minimum = 2 * left.dtype.itemsize + result_itemsize(left.dtype)
     with torch.cuda.device(index), torch.inference_mode():
         free, _ = torch.cuda.mem_get_info(index)
         budget = min(
@@ -246,9 +258,11 @@ def matmul(
 ) -> MatmulResult:
     """Multiply two host arrays using CPU or GPU tiles.
 
-    Inputs must be two-dimensional NumPy arrays with the same float32 or
-    float64 dtype. A supplied output must be independent of both inputs.
-    The byte budget covers the three planned GPU data buffers.
+    Inputs must be two-dimensional NumPy arrays with the same float16,
+    float32 or float64 dtype. float16 inputs accumulate in float32 on
+    the GPU (tensor-core friendly) and are cast back on copy-out.
+    A supplied output must be independent of both inputs.
+    The byte budget covers the planned GPU data buffers.
     """
     if not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray):
         raise TypeError("left and right must be NumPy arrays")
