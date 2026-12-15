@@ -9,12 +9,35 @@ import pytest
 from vram_stream import DeviceUnavailableError, engine, matmul, plan_matmul
 
 
-def test_skewed_plan_fits_and_is_maximal():
+def test_skewed_plan_fits_and_reduces_traffic():
     plan = plan_matmul((2, 150), (150, 100), dtype="float64", budget_bytes=4096)
-    assert (plan.tile_rows, plan.tile_inner, plan.tile_columns) == (2, 20, 20)
-    assert plan.tile_bytes == 3840
-    assert plan.tile_bytes <= 4096 < (2 * 21 + 21 * 21 + 2 * 21) * 8
+
+    def traffic(r, c):
+        return 2 * 150 * (-(-100 // c)) + 150 * 100 * (-(-2 // r)) + 2 * 100
+
+    # The traffic-aware search shrinks the inner tile to widen the column
+    # tile; the previous cube-edge tile was (2, 20, 20) at 3840 bytes.
+    assert (plan.tile_rows, plan.tile_inner, plan.tile_columns) == (2, 3, 100)
+    assert plan.tile_bytes == 4048
+    assert plan.tile_bytes <= 4096
+    assert traffic(plan.tile_rows, plan.tile_columns) < traffic(2, 20)
     assert plan.full_matrix_bytes == (2 * 150 + 150 * 100 + 2 * 100) * 8
+
+
+def test_rectangular_plan_reduces_traffic():
+    plan = plan_matmul(
+        (8192, 1024), (1024, 8192), dtype="float32", budget_bytes=32 * 2**20
+    )
+
+    def traffic(r, c):
+        return (
+            8192 * 1024 * (-(-8192 // c)) + 1024 * 8192 * (-(-8192 // r)) + 8192 * 8192
+        )
+
+    # The previous cube-edge tile was (2048, 1024, 2048).
+    assert (plan.tile_rows, plan.tile_inner, plan.tile_columns) == (2731, 170, 2731)
+    assert plan.tile_bytes <= 32 * 2**20
+    assert traffic(plan.tile_rows, plan.tile_columns) < traffic(2048, 2048)
 
 
 @pytest.mark.parametrize("budget", [0, -1, 11])
@@ -396,9 +419,10 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
     right = np.ones((3, 2), dtype=np.float32)
     with pytest.raises(OutOfMemoryError, match="simulated OOM"):
         matmul(left, right, device="cuda:0", budget_bytes=1024)
-    # One cache clear: the first failure is above the minimum tile, the
-    # retry at the minimum tile fails without clearing again.
-    assert cleared == [True]
+    # Two cache clears: the traffic-aware planner fills the halved 32-byte
+    # budget with a (2, 1, 2) tile above the 12-byte minimum, so only the
+    # next retry at the minimum tile fails without clearing again.
+    assert cleared == [True, True]
 
 
 def test_gpu_pinned_staging_falls_back_to_pageable(monkeypatch):
