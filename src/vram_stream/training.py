@@ -178,7 +178,13 @@ def zero3_cpu_offload_config(
 
 
 def create_offload_trainer(*args, pin_activations: bool = True, **kwargs):
-    """Create a Hugging Face Trainer that offloads saved forward tensors."""
+    """Create a Hugging Face Trainer that offloads saved forward tensors.
+
+    When the training arguments carry no DeepSpeed configuration, the
+    ZeRO-3 CPU-offload profile is injected so offloading is the default
+    path rather than an opt-in; an explicit profile is left untouched.
+    Dataloader pinning/persistence defaults are filled in the same way.
+    """
     _require_bool(pin_activations, "pin_activations")
     torch = _pytorch()
     try:
@@ -187,6 +193,23 @@ def create_offload_trainer(*args, pin_activations: bool = True, **kwargs):
         raise DeviceUnavailableError(
             "install Transformers and Accelerate to use Trainer"
         ) from error
+
+    trainer_args = kwargs.get("args")
+    if trainer_args is None and len(args) >= 2:
+        trainer_args = args[1]
+    if trainer_args is not None and hasattr(trainer_args, "deepspeed"):
+        # Seamless offload: a caller that did not configure DeepSpeed gets
+        # the ZeRO-3 CPU-offload profile instead of silently training
+        # without offload; an explicit profile is never overridden.
+        if getattr(trainer_args, "deepspeed") is None:
+            trainer_args.deepspeed = zero3_cpu_offload_config()
+        if getattr(trainer_args, "dataloader_pin_memory", None) is None:
+            trainer_args.dataloader_pin_memory = True
+        if (
+            getattr(trainer_args, "dataloader_num_workers", 0)
+            and getattr(trainer_args, "dataloader_persistent_workers", None) is None
+        ):
+            trainer_args.dataloader_persistent_workers = True
 
     class ActivationOffloadTrainer(Trainer):
         def compute_loss(self, model, inputs, *loss_args, **loss_kwargs):

@@ -169,6 +169,42 @@ def test_trainer_enters_activation_scope_only_in_training(monkeypatch):
     assert trainer.compute_loss(model, "inputs")[0] == []
 
 
+def test_create_offload_trainer_injects_zero3_when_missing(monkeypatch):
+    captured = {}
+
+    class Trainer:
+        def __init__(self, *args, **kwargs):
+            captured["args"] = args
+            captured.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(Trainer=Trainer))
+    args_ns = SimpleNamespace(
+        deepspeed=None,
+        dataloader_pin_memory=None,
+        dataloader_num_workers=2,
+        dataloader_persistent_workers=None,
+    )
+    create_offload_trainer(object(), args_ns)
+    assert args_ns.deepspeed["zero_optimization"]["stage"] == 3
+    assert args_ns.deepspeed["zero_optimization"]["offload_param"]["device"] == "cpu"
+    assert args_ns.dataloader_pin_memory is True
+    assert args_ns.dataloader_persistent_workers is True
+    assert captured["args"][1] is args_ns
+
+
+def test_create_offload_trainer_keeps_explicit_deepspeed(monkeypatch):
+    class Trainer:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(Trainer=Trainer))
+    preset = {"zero_optimization": {"stage": 2}}
+    args_ns = SimpleNamespace(deepspeed=preset, dataloader_pin_memory=True)
+    create_offload_trainer(model=object(), args=args_ns)
+    assert args_ns.deepspeed is preset
+    assert args_ns.dataloader_pin_memory is True
+
+
 def test_nested_batch_mapping_keeps_metadata_and_tuple_types():
     class Tensor:
         pass
