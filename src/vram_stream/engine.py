@@ -142,7 +142,10 @@ def _numpy_matmul(
                     np.add(dest, product, out=dest)
 
 
-def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
+def _torch_matmul(
+    torch, device, left, right, out, plan: TilePlan,
+    *, pipelined: bool = False, budget_bytes: int | None = None,
+) -> None:
     shapes = (
         (plan.tile_rows, plan.tile_inner),
         (plan.tile_inner, plan.tile_columns),
@@ -161,7 +164,9 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
 
     itemsize = left.dtype.itemsize
     slot_bytes = (plan.tile_rows * plan.tile_inner + plan.tile_inner * plan.tile_columns) * itemsize
-    use_pipeline = plan.tile_bytes + slot_bytes <= plan.budget_bytes
+    use_pipeline = pipelined and plan.tile_bytes + slot_bytes <= (
+        budget_bytes if budget_bytes is not None else plan.budget_bytes
+    )
     load_stream = compute_stream = None
     loaded_events: list = []
     if use_pipeline:
@@ -296,8 +301,7 @@ def _torch_matmul_pipelined(
             with torch.cuda.stream(compute_stream):
                 result_tile.zero_()
             inners = list(_blocks(left.shape[1], plan.tile_inner))
-            if inners:
-                load_tile(0, rows, columns, inners[0])
+            load_tile(0, rows, columns, inners[0])
             for index, inner in enumerate(inners):
                 slot = index % 2
                 if index + 1 < len(inners):
@@ -331,13 +335,27 @@ def _cuda_matmul(
                 f"GPU {index} has insufficient free memory for three values."
             )
         device = torch.device("cuda", index)
+        # The double-buffered pipeline needs a second set of staging
+        # buffers, so plan tiles against half the budget when streams
+        # are available (two staging sets plus the result buffer then
+        # fit the full budget).
+        try:
+            torch.cuda.Stream(device=device)
+            torch.cuda.Stream(device=device)
+            pipelined = True
+        except (RuntimeError, TypeError, AttributeError):
+            pipelined = False
         retries = 0
         while True:
+            planning_budget = max(minimum, budget // 2) if pipelined else budget
             plan = plan_matmul(
-                left.shape, right.shape, dtype=left.dtype, budget_bytes=budget
+                left.shape, right.shape, dtype=left.dtype, budget_bytes=planning_budget
             )
             try:
-                _torch_matmul(torch, device, left, right, out, plan)
+                _torch_matmul(
+                    torch, device, left, right, out, plan,
+                    pipelined=pipelined, budget_bytes=budget,
+                )
             except torch.cuda.OutOfMemoryError:
                 if plan.tile_bytes == minimum:
                     raise

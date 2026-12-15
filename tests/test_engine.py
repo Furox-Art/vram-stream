@@ -157,6 +157,117 @@ def test_gpu_blocks_and_allocator_retry(monkeypatch):
     np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
 
 
+def test_gpu_pipeline_uses_streams_and_matches(monkeypatch):
+    streams_created = []
+
+    class FakeEvent:
+        def record(self, stream=None):
+            pass
+
+        def synchronize(self):
+            pass
+
+    class FakeStream:
+        def wait_event(self, event):
+            pass
+
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        return FakeTensor(np.empty(shape, dtype=dtype))
+
+    def make_stream(device=None):
+        streams_created.append(device)
+        return FakeStream()
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 2,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (10**9, 10**9),
+        OutOfMemoryError=RuntimeError,
+        empty_cache=lambda: None,
+        synchronize=lambda *args, **kwargs: None,
+        Stream=make_stream,
+        Event=FakeEvent,
+        stream=lambda stream: nullcontext(),
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=FakeTensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    rng = np.random.default_rng(3)
+    cases = [
+        (rng.normal(size=(30, 41))[:, ::-1], rng.normal(size=(41, 25))),
+        (rng.normal(size=(8, 10)), rng.normal(size=(10, 6))),
+    ]
+    for left, right in cases:
+        left.flags.writeable = False
+        streams_created.clear()
+        result = matmul(left, right, device="cuda:1", budget_bytes=16384)
+        assert result.device == "cuda:1"
+        # Two probe streams in _cuda_matmul plus the pipeline's own pair.
+        assert len(streams_created) >= 4
+        np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
+
+
+def test_gpu_pipeline_stream_failure_falls_back(monkeypatch):
+    calls = {"n": 0}
+
+    class FakeEvent:
+        def record(self, stream=None):
+            pass
+
+        def synchronize(self):
+            pass
+
+    class FakeStream:
+        def wait_event(self, event):
+            pass
+
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        return FakeTensor(np.empty(shape, dtype=dtype))
+
+    def flaky_stream(device=None):
+        calls["n"] += 1
+        if calls["n"] > 2:
+            raise RuntimeError("stream creation failed")
+        return FakeStream()
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 2,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (10**9, 10**9),
+        OutOfMemoryError=RuntimeError,
+        empty_cache=lambda: None,
+        synchronize=lambda *args, **kwargs: None,
+        Stream=flaky_stream,
+        Event=FakeEvent,
+        stream=lambda stream: nullcontext(),
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=FakeTensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+    rng = np.random.default_rng(4)
+    left = rng.normal(size=(6, 9))
+    right = rng.normal(size=(9, 5))
+    result = matmul(left, right, device="cuda:1", budget_bytes=16384)
+    assert result.device == "cuda:1"
+    np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
+
+
 def test_shapes_must_be_two_dimensional():
     with pytest.raises(ValueError, match="left matrix must be two-dimensional"):
         plan_matmul((2, 3, 4), (4, 2))
