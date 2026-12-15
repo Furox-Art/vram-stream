@@ -99,6 +99,7 @@ def test_gpu_float16_blocks_accumulate_in_float32(monkeypatch):
         OutOfMemoryError=RuntimeError,
         empty_cache=lambda: None,
         synchronize=lambda *args, **kwargs: None,
+        Event=FakeEvent,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -159,6 +160,16 @@ def test_auto_cpu_when_torch_is_missing(monkeypatch):
         matmul(values, values, device="cuda:0")
 
 
+class FakeEvent:
+    """Instantaneous event double for the async D2H copy-out."""
+
+    def record(self):
+        pass
+
+    def synchronize(self):
+        pass
+
+
 class FakeTensor:
     """NumPy-backed tensor operations used to test the GPU loop on CI."""
 
@@ -214,6 +225,7 @@ def test_gpu_blocks_and_allocator_retry(monkeypatch):
         OutOfMemoryError=OutOfMemoryError,
         empty_cache=lambda: cleared.append(True),
         synchronize=lambda *args, **kwargs: None,
+        Event=FakeEvent,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -404,6 +416,7 @@ def test_persistent_oom_stops_at_the_minimum_tile(monkeypatch):
         OutOfMemoryError=OutOfMemoryError,
         empty_cache=lambda: cleared.append(True),
         synchronize=lambda *args, **kwargs: None,
+        Event=FakeEvent,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -442,6 +455,7 @@ def test_gpu_pinned_staging_falls_back_to_pageable(monkeypatch):
         OutOfMemoryError=OutOfMemoryError,
         empty_cache=lambda: None,
         synchronize=lambda *args, **kwargs: None,
+        Event=FakeEvent,
     )
     fake = SimpleNamespace(
         cuda=cuda,
@@ -478,3 +492,101 @@ def test_numpy_matmul_zero_inner_dimension_fills_zero() -> None:
     plan = engine.plan_matmul((2, 0), (0, 3), dtype=np.float32, budget_bytes=1024)
     engine._numpy_matmul(left, right, out, plan)
     np.testing.assert_array_equal(out, np.zeros((2, 3), dtype=np.float32))
+
+
+def _install_fake_torch(monkeypatch, *, tensor=FakeTensor, event=FakeEvent):
+    def empty(shape, *, device=None, dtype=None, pin_memory=False):
+        return tensor(np.empty(shape, dtype=dtype))
+
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (10**9, 10**9),
+        OutOfMemoryError=RuntimeError,
+        empty_cache=lambda: None,
+        synchronize=lambda *args, **kwargs: None,
+        Event=event,
+    )
+    fake = SimpleNamespace(
+        cuda=cuda,
+        from_numpy=tensor,
+        empty=empty,
+        device=lambda *args: args,
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setattr(
+        engine, "importlib", SimpleNamespace(import_module=lambda _: fake)
+    )
+
+
+@pytest.mark.parametrize("case", ["both-strided", "only-left", "only-right", "neither"])
+def test_gpu_staging_contiguity_combinations(monkeypatch, case):
+    rng = np.random.default_rng(7)
+    if case == "both-strided":
+        left = rng.normal(size=(9, 22))[:, ::2]
+        right = rng.normal(size=(11, 28))[:, ::2]
+        budget = 256
+    elif case == "only-left":
+        # A single right column keeps every right tile contiguous.
+        left = rng.normal(size=(12, 24))[:, ::2]
+        right = rng.normal(size=(12, 1))
+        budget = 512
+    elif case == "only-right":
+        # A single inner column keeps every left tile contiguous.
+        left = rng.normal(size=(12, 1))
+        right = rng.normal(size=(1, 24))[:, ::-1]
+        budget = 256
+    else:
+        # One inner column keeps every tile contiguous.
+        left = rng.normal(size=(12, 1))
+        right = rng.normal(size=(1, 24))
+        budget = 256
+    _install_fake_torch(monkeypatch)
+    result = matmul(left, right, device="cuda:0", budget_bytes=budget)
+    assert result.device == "cuda:0"
+    np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
+
+
+def test_gpu_d2h_overlap_synchronizes_before_next_zero(monkeypatch):
+    log = []
+
+    class RecordingTensor(FakeTensor):
+        def __getitem__(self, key):
+            return RecordingTensor(self.array[key])
+
+        def copy_(self, source, *, non_blocking=False):
+            log.append("d2h" if non_blocking else "load")
+            super().copy_(source, non_blocking=non_blocking)
+
+        def zero_(self):
+            log.append("zero_")
+            super().zero_()
+
+    class RecordingEvent:
+        def record(self):
+            log.append("event.record")
+
+        def synchronize(self):
+            log.append("event.synchronize")
+
+    _install_fake_torch(monkeypatch, tensor=RecordingTensor, event=RecordingEvent)
+    rng = np.random.default_rng(8)
+    left = rng.normal(size=(9, 22))[:, ::2]
+    right = rng.normal(size=(11, 28))[:, ::2]
+    result = matmul(left, right, device="cuda:0", budget_bytes=256)
+    np.testing.assert_allclose(result.output, left @ right, rtol=1e-12, atol=1e-12)
+    assert log.count("d2h") > 1
+    for index, operation in enumerate(log):
+        if operation == "d2h":
+            assert log[index + 1] == "event.record"
+    records = [
+        index for index, operation in enumerate(log) if operation == "event.record"
+    ]
+    # Between blocks: the next load is issued, then the event is waited
+    # on, and only then is the result tile zeroed.
+    for record_index in records[:-1]:
+        sync_index = log.index("event.synchronize", record_index)
+        assert "load" in log[record_index + 1 : sync_index]
+        assert log.index("zero_", record_index) > sync_index
+    assert log[-1] == "event.synchronize"

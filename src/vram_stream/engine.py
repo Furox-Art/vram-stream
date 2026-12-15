@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import re
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -151,11 +152,11 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
 
     # Staging buffers accept strided or read-only input arrays. Prefer
     # page-locked (pinned) host memory: DMA copies then avoid the driver
-    # bounce-buffer staging pageable memory needs. Copies stay synchronous
-    # on purpose: the staging buffers are reused every inner tile, and an
-    # async (non_blocking) H2D read of a pinned buffer would race the next
-    # CPU-side copyto that overwrites it. Fall back to pageable NumPy
-    # buffers when pinning is unavailable for any reason.
+    # bounce-buffer staging pageable memory needs. H2D copies stay
+    # synchronous on purpose: the staging buffers are reused every inner
+    # tile, and an async (non_blocking) H2D read of a pinned buffer would
+    # race the next CPU-side copyto that overwrites it. Fall back to
+    # pageable NumPy buffers when pinning is unavailable for any reason.
     def _host_buffer(shape, dtype=None):
         buffer_dtype = left.dtype if dtype is None else dtype
         try:
@@ -178,40 +179,99 @@ def _torch_matmul(torch, device, left, right, out, plan: TilePlan) -> None:
     gpu_result = torch.empty(
         shapes[2], device=device, dtype=cpu_result.dtype
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        for rows in _blocks(out.shape[0], plan.tile_rows):
-            for columns in _blocks(out.shape[1], plan.tile_columns):
-                row_count = rows.stop - rows.start
-                column_count = columns.stop - columns.start
-                result_tile = gpu_result[:row_count, :column_count]
-                result_tile.zero_()
-                for inner in _blocks(left.shape[1], plan.tile_inner):
-                    inner_count = inner.stop - inner.start
-                    a = (slice(row_count), slice(inner_count))
-                    b = (slice(inner_count), slice(column_count))
-                    a_tile = left[rows, inner]
-                    if a_tile.flags.c_contiguous:
-                        # Zero-copy host view: the H2D copy below reads the
-                        # caller's buffer directly, skipping the RAM->RAM
-                        # staging copy. Read-only inputs warn in from_numpy.
-                        gpu_left[a].copy_(torch.from_numpy(a_tile))
-                    else:
-                        np.copyto(host_left[a], a_tile)
-                        gpu_left[a].copy_(cpu_left[a])
-                    b_tile = right[inner, columns]
-                    if b_tile.flags.c_contiguous:
-                        gpu_right[b].copy_(torch.from_numpy(b_tile))
-                    else:
-                        np.copyto(host_right[b], b_tile)
-                        gpu_right[b].copy_(cpu_right[b])
-                    if accumulate_fp32:
-                        result_tile.add_(gpu_left[a] @ gpu_right[b])
-                    else:
-                        result_tile.addmm_(gpu_left[a], gpu_right[b])
-                result = (slice(row_count), slice(column_count))
-                cpu_result[result].copy_(result_tile)
-                np.copyto(out[rows, columns], host_result[result])
+    event = torch.cuda.Event()
+    # The two strided staging copies write distinct buffers, so they run
+    # on two workers; contiguous tiles skip staging (zero-copy below).
+    staging_executor = ThreadPoolExecutor(max_workers=2)
+
+    def _load(rows, columns, inner, a, b):
+        a_tile = left[rows, inner]
+        b_tile = right[inner, columns]
+        a_strided = not a_tile.flags.c_contiguous
+        b_strided = not b_tile.flags.c_contiguous
+        if a_strided and b_strided:
+            left_future = staging_executor.submit(np.copyto, host_left[a], a_tile)
+            right_future = staging_executor.submit(np.copyto, host_right[b], b_tile)
+            left_future.result()
+            right_future.result()
+        elif a_strided:
+            np.copyto(host_left[a], a_tile)
+        elif b_strided:
+            np.copyto(host_right[b], b_tile)
+        # Zero-copy host view for contiguous tiles: the H2D copy reads the
+        # caller's buffer directly, skipping the RAM->RAM staging copy.
+        # Read-only inputs warn in from_numpy.
+        if a_strided:
+            gpu_left[a].copy_(cpu_left[a])
+        else:
+            gpu_left[a].copy_(torch.from_numpy(a_tile))
+        if b_strided:
+            gpu_right[b].copy_(cpu_right[b])
+        else:
+            gpu_right[b].copy_(torch.from_numpy(b_tile))
+
+    # The single result buffer is reused every block: the previous
+    # block's async D2H must be complete (event) before zero_ touches
+    # gpu_result and before its host tile is copied out. The next
+    # block's first H2D load uses different buffers, so it is issued
+    # before that synchronize; its host copy-out is deferred to the end
+    # of the following block, before that block's D2H overwrites
+    # cpu_result, overlapping the copy with the following block's tiles.
+    pending: tuple[slice, slice, tuple[slice, slice]] = (
+        slice(0, 0),
+        slice(0, 0),
+        (slice(0, 0), slice(0, 0)),
+    )
+    has_pending = False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            for rows in _blocks(out.shape[0], plan.tile_rows):
+                for columns in _blocks(out.shape[1], plan.tile_columns):
+                    row_count = rows.stop - rows.start
+                    column_count = columns.stop - columns.start
+                    result_tile = gpu_result[:row_count, :column_count]
+                    result = (slice(row_count), slice(column_count))
+                    inner_blocks = list(_blocks(left.shape[1], plan.tile_inner))
+                    for inner in inner_blocks[:1]:
+                        preload_count = inner.stop - inner.start
+                        _load(
+                            rows,
+                            columns,
+                            inner,
+                            (slice(row_count), slice(preload_count)),
+                            (slice(preload_count), slice(column_count)),
+                        )
+                    if has_pending:
+                        event.synchronize()
+                    result_tile.zero_()
+                    for position, inner in enumerate(inner_blocks):
+                        inner_count = inner.stop - inner.start
+                        a = (slice(row_count), slice(inner_count))
+                        b = (slice(inner_count), slice(column_count))
+                        if position:
+                            _load(rows, columns, inner, a, b)
+                        if accumulate_fp32:
+                            result_tile.add_(gpu_left[a] @ gpu_right[b])
+                        else:
+                            result_tile.addmm_(gpu_left[a], gpu_right[b])
+                    if has_pending:
+                        pending_rows, pending_columns, pending_result = pending
+                        np.copyto(
+                            out[pending_rows, pending_columns],
+                            host_result[pending_result],
+                        )
+                    pending = (rows, columns, result)
+                    has_pending = True
+                    cpu_result[result].copy_(result_tile, non_blocking=True)
+                    event.record()
+            event.synchronize()
+            pending_rows, pending_columns, pending_result = pending
+            np.copyto(
+                out[pending_rows, pending_columns], host_result[pending_result]
+            )
+    finally:
+        staging_executor.shutdown(wait=True)
 
 
 def _cuda_matmul(
